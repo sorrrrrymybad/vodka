@@ -96,7 +96,9 @@ Middle-click or press ↑ to open the phone. Holding either sends the same D-pad
 
 On game build 1.0.2.1 with `NativeActions = 1`, scroll down on the phone home screen to move right to the next app, or up to move left. The game handles row changes and stops at the last app. Inside apps, the wheel scrolls up and down. Leave `WheelUp` and `WheelDown` unbound from global D-pad buttons.
 
-In a scoped view or binoculars, scroll up/down to zoom in/out (`NativeAim = 1`). The weapon wheel keeps its existing controls. Phone navigation and zoom default to on, including with older `bindings.ini` files. Set `WheelPhoneScroll = 0` or `WheelZoom = 0` to disable either one.
+On foot, scroll down for the next carried weapon or up for the previous one. The cycle includes unarmed and skips tools and stored items. Hold Tab to use the existing weapon wheel controls.
+
+In a scoped view or binoculars, scroll up/down to zoom in/out (`NativeAim = 1`). Phone navigation and zoom default to on, including with older `bindings.ini` files. Set `WheelPhoneScroll = 0` or `WheelZoom = 0` to disable either one.
 
 > **In-game preset:** Set the game's in-game controller scheme (**Pause → Settings → Controls**) to **`Classic`** (the game's stock default on fresh saves) so `Shift` = Sprint, `Ctrl` = Crouch, `Space` = Jump/Handbrake, `R` = Reload, `Q` = Cover, and PC key-cap prompts match out of the box.
 

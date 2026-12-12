@@ -13,8 +13,8 @@
 //!    subscribes the control system (`0x41c9310(0)`) to the KBM device
 //!    (`0x9ab1bc0`) and wires only the surgical PC actions console pad emulation
 //!    cannot express cleanly:
-//!    - `WheelDown` / `WheelUp` on foot -> `INPUT_SELECT_NEXT_WEAPON` / `INPUT_SELECT_PREV_WEAPON`
-//!      (fall back to the PC-only next/previous actions if the selection source is unavailable)
+//!    - On foot the wheel steps through the live loadout and unarmed. Keep the
+//!      action mappings for builds where the equip routine can't be verified.
 //!    - `WheelDown` / `WheelUp` in Weapon Wheel -> `INPUT_HUD_QUICK_SELECT_NEXT/PREV_ITEM`
 //!    - Zoomed camera -> native zoom, phone -> app navigation or vertical scrolling
 //!    - `Headlights` (`H`) -> `INPUT_VEH_HEADLIGHT_NEXT` (tap without ducking)
@@ -40,6 +40,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindow
 
 use crate::modules::gameinput::menumouse::UiMode;
 use crate::modules::gameinput::mnk;
+
+mod loadout;
 
 /// The build these RVAs belong to (preferred base `0x140000000`).
 pub const BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
@@ -410,6 +412,7 @@ enum WheelTarget {
     Phone,
     Radial,
     Zoom,
+    Loadout,
     Cycle,
 }
 
@@ -429,9 +432,19 @@ fn wheel_target(cfg: mnk::NativeActionSettings, scene: WheelScene, radial: bool,
     }
 }
 
+fn on_foot_target(allowed: bool, verified: bool, busy: bool) -> Option<WheelTarget> {
+    if busy || !allowed {
+        None
+    } else if verified {
+        Some(WheelTarget::Loadout)
+    } else {
+        Some(WheelTarget::Cycle)
+    }
+}
+
 fn wheel_slot(target: WheelTarget, dir: WheelDir, can_select: impl Fn(usize) -> bool) -> Option<usize> {
     match (target, dir) {
-        (WheelTarget::PhoneHome | WheelTarget::Phone, _) => None,
+        (WheelTarget::PhoneHome | WheelTarget::Phone | WheelTarget::Loadout, _) => None,
         (WheelTarget::Radial, WheelDir::Down) => Some(SLOT_WHEEL_NEXT_HUD),
         (WheelTarget::Radial, WheelDir::Up) => Some(SLOT_WHEEL_PREV_HUD),
         (WheelTarget::Cycle, WheelDir::Down) if can_select(SLOT_SELECT_NEXT) => Some(SLOT_SELECT_NEXT),
@@ -537,6 +550,13 @@ impl WheelPulse {
         }
     }
 
+    fn loadout_step(&self, previous: Option<(WheelDir, u64)>) -> Option<WheelDir> {
+        if self.target == Some(WheelTarget::Loadout) && self.active != previous {
+            return self.active.map(|(dir, _)| dir);
+        }
+        None
+    }
+
     fn poll(&mut self, now_ms: u64) -> Option<WheelDir> {
         if let Some((dir, until)) = self.active {
             if now_ms < until {
@@ -589,6 +609,7 @@ pub(crate) fn note_wheel(delta: i32) {
 pub(crate) fn clear_wheel() {
     if BASE.load(Ordering::Acquire) != 0 {
         wheel_pulse().clear();
+        loadout::reset();
     }
 }
 
@@ -627,6 +648,7 @@ struct EngineState {
     minigame_ctls: Vec<u16>,
     camera_look_ctls: Vec<u16>,
     jump_ctl: Option<u16>,
+    wheel_ctl: Option<u16>,
     /// Mapping address -> our patched `new_set` pointer, so each mapping is patched once
     /// and a recycled heap address with a fresh game set is safely detected and re-patched.
     patched: HashMap<u64, u64>,
@@ -709,6 +731,8 @@ pub fn install_for(blake3_hex: &str, base: usize) {
             return;
         }
     }
+    // SAFETY: the image matches BUILD and no title code is running yet.
+    unsafe { loadout::verify(base) };
     BASE.store(base, Ordering::Release);
     // SAFETY: prologue verified above; `INPUT_UPDATE` runs on the title's input-update thread.
     match unsafe { callhook::hook_entry(base + INPUT_UPDATE, &INPUT_UPDATE_PROLOGUE, input_update) } {
@@ -751,6 +775,7 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
 
         let pending = subscribed && cfg.enabled && wheel_pulse().pending();
         let mut scene = None;
+        let mut wheel_allowed = false;
         // SAFETY: acquires the control system's own lock around control/source-map reads & patches.
         unsafe {
             let lock: extern "win64" fn(usize) = std::mem::transmute(base + LOCK_FN);
@@ -782,6 +807,11 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
                 }
                 sync_created_mappings(base, &st, cfg.wheel_zoom);
                 if pending {
+                    wheel_allowed = st.wheel_ctl.is_some_and(|ctl| {
+                        controls_header(base as u64).is_some_and(|(count, ptr)| {
+                            usize::from(ctl) < count && control_enabled(ptr, count, ctl)
+                        })
+                    });
                     scene = Some(if st.controls_len == 0 {
                         WheelScene::Blocked
                     } else {
@@ -796,7 +826,7 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
 
         if subscribed {
             // SAFETY: verified `KBM_SET_SOURCE` & `KBM_DEVICE` on input-update thread.
-            unsafe { feed_slots(base, cfg, scene) };
+            unsafe { feed_slots(base, cfg, scene, wheel_allowed) };
         } else {
             clear_wheel();
         }
@@ -868,7 +898,7 @@ unsafe fn control_enabled(cptr: u64, count: usize, ctl: u16) -> bool {
     (flags & CONTROL_ENABLED_BIT) != 0
 }
 
-/// Refreshes the cached minigame right-stick and `INPUT_JUMP` control indices
+/// Refreshes the cached right-stick, jump and wheel control indices
 /// whenever the controls array length changes (normally runs once at startup).
 unsafe fn update_control_indices(base: u64, st: &mut EngineState) {
     let Some((count, cptr)) = (unsafe { controls_header(base) }) else {
@@ -881,10 +911,14 @@ unsafe fn update_control_indices(base: u64, st: &mut EngineState) {
     st.minigame_ctls.clear();
     st.camera_look_ctls.clear();
     st.jump_ctl = None;
+    st.wheel_ctl = None;
     for i in 0..count {
         let h = unsafe { control_hash(cptr, i) };
         if h == HASH_JUMP {
             st.jump_ctl = u16::try_from(i).ok();
+        }
+        if h == joaat("INPUT_OPEN_WHEEL_MENU") {
+            st.wheel_ctl = u16::try_from(i).ok();
         }
         if MINIGAME_RIGHT_STICK_HASHES.contains(&h)
             && let Ok(idx) = u16::try_from(i)
@@ -1619,7 +1653,7 @@ fn vk_down(vk: u8) -> bool {
     }
 }
 
-unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings, scene: Option<WheelScene>) {
+unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings, scene: Option<WheelScene>, wheel_allowed: bool) {
     let in_world = cfg.enabled
         && our_window_in_front()
         && !mnk::menu_open()
@@ -1632,13 +1666,21 @@ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings, scene: Option<
         clear_wheel();
         None
     } else if let Some(scene) = scene {
-        let target = wheel_target(cfg, scene, radial, crate::mouselook::view_zoomed());
+        let zoomed = crate::mouselook::view_zoomed();
+        let mut target = wheel_target(cfg, scene, radial, zoomed);
+        let on_foot = target == Some(WheelTarget::Cycle)
+            && crate::vehicle::seat() == crate::vehicle::Seat::None;
+        let stick = STICK_CONTEXT.load(Ordering::Acquire);
+        if on_foot {
+            let busy = cinematic || zoomed || stick != StickContext::Idle as u8;
+            target = on_foot_target(wheel_allowed, loadout::verified(), busy);
+        }
         let mut pulse = wheel_pulse();
+        let blocked = on_foot && target.is_none() && pulse.incoming != 0;
         let previous = pulse.active;
-        let slot = pulse.route(target, now_ms(), |select| {
-            slot_bound(select) && crate::vehicle::seat() == crate::vehicle::Seat::None
-        });
-        if pulse.active.is_some() && pulse.active != previous {
+        let slot = pulse.route(target, now_ms(), |select| on_foot && slot_bound(select));
+        let step = pulse.loadout_step(previous);
+        if blocked || (pulse.active.is_some() && pulse.active != previous) {
             static LOGGED: AtomicU32 = AtomicU32::new(0);
             if LOGGED.fetch_add(1, Ordering::Relaxed) < 32 {
                 let action = slot.and_then(|slot| match slot {
@@ -1649,14 +1691,28 @@ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings, scene: Option<
                     _ => None,
                 });
                 tracing::info!(
-                    ?target, ?action, ?slot, bound = ?slot.map(slot_bound),
+                    ?target, ?action, ?slot, bound = ?slot.map(slot_bound), wheel_allowed,
+                    blocked, cinematic, zoomed, stick,
                     direction = ?pulse.active.map(|(dir, _)| dir), "native actions: wheel"
                 );
             }
         }
+        drop(pulse);
+        if target != Some(WheelTarget::Loadout) {
+            loadout::reset();
+        }
+        if let Some(dir) = step {
+            // SAFETY: on the input thread outside SYSTEM_LOCK and the pulse mutex.
+            unsafe { loadout::step(base, dir, now_ms()) };
+        }
         slot
     } else {
         // Input arriving after the context snapshot belongs to the next tick.
+        if radial {
+            loadout::reset();
+        } else {
+            loadout::observe(now_ms());
+        }
         None
     };
 
@@ -1732,6 +1788,29 @@ mod tests {
         assert!(MINIGAME_RIGHT_STICK_HASHES.contains(&0xbba2_a415)); // van slim jim break-in, Y
         // Case-insensitive parity.
         assert_eq!(joaat("input_next_weapon"), joaat("INPUT_NEXT_WEAPON"));
+    }
+
+    #[test]
+    fn loadout_consumes_each_notch_once_and_yields_to_tab() {
+        let direct = on_foot_target(true, true, false);
+        assert_eq!(direct, Some(WheelTarget::Loadout));
+        assert_eq!(on_foot_target(true, false, false), Some(WheelTarget::Cycle));
+        assert_eq!(on_foot_target(false, true, false), None);
+        assert_eq!(on_foot_target(true, true, true), None);
+        let mut p = WheelPulse::default();
+        p.receive(-360);
+        for (time, expected) in [(0, Some(WheelDir::Down)), (20, None), (100, None), (160, Some(WheelDir::Down))] {
+            let previous = p.active;
+            assert_eq!(p.route(direct, time, |_| true), None);
+            assert_eq!(p.loadout_step(previous), expected);
+            assert_eq!(p.phone_direction(time), None);
+        }
+        let previous = p.active;
+        p.receive(120);
+        assert_eq!(p.route(Some(WheelTarget::Radial), 190, |_| true), Some(SLOT_WHEEL_PREV_HUD));
+        assert_eq!(p.loadout_step(previous), None);
+        assert_eq!(p.route(direct, 400, |_| true), None);
+        assert!(!p.pending());
     }
 
     #[test]

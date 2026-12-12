@@ -565,6 +565,26 @@ unsafe fn ped_comp(base: usize, ped_handle: u32, comp_id: usize) -> Option<u64> 
     }
 }
 
+/// Live local player and its equipment and inventory components, on foot only.
+pub(crate) fn on_foot_loadout() -> Option<(u32, u64, u64)> {
+    let base = BASE.load(Ordering::Acquire);
+    if base == 0 || !in_play(base) {
+        return None;
+    }
+    // SAFETY: same build, live player and checked component lookups used by seat().
+    unsafe {
+        let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned();
+        if !ptr_ok(player) || ((player + 0x30) as *const u8).read() != ENTITY_TYPE_PED {
+            return None;
+        }
+        let handle = ((player + 0x9c) as *const u32).read_unaligned();
+        if vehicle_ped_is_in(base, player, handle).is_some() {
+            return None;
+        }
+        Some((handle, ped_comp(base, handle, 0x19)?, ped_comp(base, handle, 0x26)?))
+    }
+}
+
 unsafe fn ped_from_pool_ref(base: usize, ped_ref: u32) -> Option<u64> {
     let idx = ped_ref & INVALID_HANDLE_IDX;
     if idx == INVALID_HANDLE_IDX {
