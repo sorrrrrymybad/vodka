@@ -2,7 +2,7 @@
 .SYNOPSIS
 Builds and packages the portable Windows x64 release (vodka.exe and vodka-launcher.exe).
 .DESCRIPTION
-Both programs are built from the current checkout with a fresh build ID (commit + time) that is
+Both programs are built from the current checkout with a fresh build ID (commit + time or CI run ID) that is
 compiled into them (apps/larp/build.rs, launcher/src-tauri/build.rs). Before and after zipping,
 the script checks that both executables carry that ID, so an executable left over from an
 earlier build or another target folder can never be packaged (v0.4.14 shipped a stale
@@ -11,9 +11,12 @@ disagree between the launcher manifests and CHANGELOG.md.
 .PARAMETER TargetDir
 Cargo output directory. Defaults to CARGO_TARGET_DIR, then the checkout's target directory.
 The launcher is built into <TargetDir>\launcher.
+.PARAMETER BuildOnly
+Compile just Runtime (including shaders) or Launcher for a split CI build, without packaging.
+.PARAMETER RunId
+Shared numeric CI run ID. Required with -BuildOnly. With -SkipBuild, reject files from other runs.
 .PARAMETER SkipBuild
-Packages existing builds. Both must carry a build ID of the current commit, from the same run
-of this script.
+Package existing builds carrying the same build ID for the current commit.
 .PARAMETER SkipInstaller
 Builds only the portable package and removes any previous installer from dist.
 .PARAMETER AllowDirty
@@ -24,6 +27,10 @@ Packages a checkout with uncommitted changes, including untracked files (test bu
 [CmdletBinding()]
 param(
     [string]$TargetDir = $env:CARGO_TARGET_DIR,
+    [ValidateSet('Runtime', 'Launcher')]
+    [string]$BuildOnly,
+    [ValidatePattern('^[0-9]{1,14}$')]
+    [string]$RunId,
     [switch]$SkipBuild,
     [switch]$SkipInstaller,
     [switch]$AllowDirty,
@@ -34,6 +41,10 @@ $ErrorActionPreference = 'Stop'
 if ($Help) {
     Get-Help $PSCommandPath -Detailed
     return
+}
+
+if ($BuildOnly -and ($SkipBuild -or -not $RunId)) {
+    throw '-BuildOnly requires -RunId and cannot be combined with -SkipBuild.'
 }
 
 function Find-Dxc {
@@ -81,7 +92,7 @@ function Find-Makensis {
     throw 'NSIS makensis.exe could not be found. Install NSIS, set MAKENSIS, or pass -SkipInstaller.'
 }
 
-# The build IDs (`VODKA-BUILD-ID:<commit12>-<yyyyMMddHHmmss>;`) found in an executable's bytes.
+# The build IDs (`VODKA-BUILD-ID:<commit12>-<14 digits>;`) found in an executable's bytes.
 function Get-BuildIds([byte[]]$Bytes) {
     $text = [Text.Encoding]::GetEncoding(28591).GetString($Bytes)
     @([regex]::Matches($text, 'VODKA-BUILD-ID:([0-9a-f]{12}-\d{14});') | ForEach-Object { $_.Groups[1].Value } |
@@ -165,6 +176,8 @@ if ($version -notmatch '^\d+\.\d+\.\d+$' -or $mismatches.Count) {
 
 $exe = Join-Path $TargetDir "$targetTriple\release\vodka.exe"
 $launcherExe = Join-Path $launcherTargetDir 'release\larp-launcher.exe'
+$buildRuntime = -not $SkipBuild -and $BuildOnly -ne 'Launcher'
+$buildLauncher = -not $SkipBuild -and $BuildOnly -ne 'Runtime'
 
 if ($SkipBuild) {
     foreach ($path in @($exe, $launcherExe)) {
@@ -172,17 +185,29 @@ if ($SkipBuild) {
             throw "Release executable missing at '$path'. Run the script without -SkipBuild first."
         }
     }
+}
+
+# A run ID is shared across jobs and remains stable when retrying just a failed job.
+$prefix = $commit.Substring(0, 12) + '-'
+if ($RunId) {
+    $buildId = $prefix + $RunId.PadLeft(14, '0')
+} elseif ($SkipBuild) {
     $ids = @(Get-BuildIds ([IO.File]::ReadAllBytes($exe)))
-    if ($ids.Count -ne 1 -or -not $ids[0].StartsWith($commit.Substring(0, 12) + '-')) {
+    if ($ids.Count -ne 1 -or -not $ids[0].StartsWith($prefix)) {
         throw "'$exe' was not built by this script from commit $($commit.Substring(0, 12)). Run without -SkipBuild."
     }
     $buildId = $ids[0]
 } else {
-    $buildId = $commit.Substring(0, 12) + '-' + (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
+    $buildId = $prefix + (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
+}
+
+if ($buildRuntime) {
     $dxc = Find-Dxc
     & $dxc -help | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "DXC failed to start at '$dxc'." }
+}
 
+if ($buildLauncher) {
     # pnpm builds the launcher's web UI: check for it (or corepack's) before the long fat-LTO
     # build rather than failing after it (#128).
     $pnpm = @(if (Get-Command pnpm -ErrorAction SilentlyContinue) {
@@ -207,7 +232,9 @@ if ($SkipBuild) {
     # Fail on dependency or UI errors before spending minutes linking the runtime.
     Invoke-Build $launcherDir @{ COREPACK_ENABLE_AUTO_PIN = '0' } { & $pnpm[0] @pnpmArgs install --frozen-lockfile }
     Invoke-Build $launcherDir @{ COREPACK_ENABLE_AUTO_PIN = '0' } { & $pnpm[0] @pnpmArgs run build }
+}
 
+if ($buildRuntime) {
     # vodka.exe: fat LTO and one codegen unit, as the published builds are.
     Invoke-Build $repo @{
         DXC = $dxc
@@ -218,7 +245,9 @@ if ($SkipBuild) {
         CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'
         VODKA_BUILD_ID = $buildId
     } { cargo build --release --locked -p larp --target $targetTriple }
+}
 
+if ($buildLauncher) {
     # Embed the web UI built above.
     Invoke-Build (Join-Path $launcherDir 'src-tauri') @{
         RUSTFLAGS = $null
@@ -228,8 +257,13 @@ if ($SkipBuild) {
     } { cargo build --release --locked }
 }
 
-Assert-BuildId 'vodka.exe' ([IO.File]::ReadAllBytes($exe)) $buildId
-Assert-BuildId 'vodka-launcher.exe' ([IO.File]::ReadAllBytes($launcherExe)) $buildId
+if ($BuildOnly -ne 'Launcher') {
+    Assert-BuildId 'vodka.exe' ([IO.File]::ReadAllBytes($exe)) $buildId
+}
+if ($BuildOnly -ne 'Runtime') {
+    Assert-BuildId 'vodka-launcher.exe' ([IO.File]::ReadAllBytes($launcherExe)) $buildId
+}
+if ($BuildOnly) { return }
 
 # build.rs writes shader output below the checkout, independent of CARGO_TARGET_DIR.
 $shaderSource = Join-Path $repo 'shaders\replace'

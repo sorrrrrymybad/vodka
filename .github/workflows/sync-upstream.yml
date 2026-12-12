@@ -1,0 +1,61 @@
+# Created by Sorrymybad
+name: Sync upstream
+
+on:
+  schedule:
+    # 02:17, 08:17, 14:17 and 20:17 in Shanghai.
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'sorrrrrymybad/vodka' && github.ref == 'refs/heads/custom'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: custom
+          fetch-depth: 0
+      - name: Fast-forward main and merge upstream into custom
+        id: sync
+        shell: bash
+        run: |
+          git fetch --no-tags https://github.com/skuza-oss/vodka.git refs/heads/main
+          upstream=$(git rev-parse FETCH_HEAD)
+          if ! git merge-base --is-ancestor origin/main "$upstream"; then
+            echo "::error::main has diverged from upstream. Refusing to overwrite it."
+            exit 1
+          fi
+          if [[ $(git rev-parse origin/main) != "$upstream" ]]; then
+            git push origin "$upstream:refs/heads/main"
+          fi
+
+          # Check custom independently so a failed merge can be retried after main advanced.
+          if git merge-base --is-ancestor "$upstream" HEAD; then
+            echo "custom already includes $upstream."
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if ! git merge -m "Merge upstream main into custom" "$upstream"; then
+            echo "::error::Merge failed. Resolve the merge of main into custom manually."
+            git diff --name-only --diff-filter=U
+            exit 1
+          fi
+          git push origin HEAD:refs/heads/custom
+          echo "updated=true" >> "$GITHUB_OUTPUT"
+      # A push made with GITHUB_TOKEN does not trigger the normal push workflow.
+      - name: Build updated custom branch
+        if: steps.sync.outputs.updated == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run windows-portable.yml --repo "$GITHUB_REPOSITORY" --ref custom

@@ -13,13 +13,37 @@ concurrency:
   group: windows-portable-${{ github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: powershell
+
 jobs:
-  build:
+  runtime:
     runs-on: windows-2025
     timeout-minutes: 90
-    defaults:
-      run:
-        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Keep the shader output outside the Cargo cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: . -> target/cargo
+          cache-bin: false
+      - name: Build runtime and shaders
+        run: .\scripts\build-release.ps1 -TargetDir target/cargo -BuildOnly Runtime -RunId $env:GITHUB_RUN_ID
+      - uses: actions/upload-artifact@v7
+        with:
+          name: runtime-inputs
+          path: |
+            target/cargo/x86_64-pc-windows-msvc/release/vodka.exe
+            target/shader-replace/
+          retention-days: 1
+          if-no-files-found: error
+
+  launcher:
+    runs-on: windows-2025
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,8 +53,37 @@ jobs:
           node-version: '24'
       - name: Install pnpm
         run: npm install --global pnpm@11.21.0
-      - name: Build and verify portable package
-        run: .\scripts\build-release.ps1 -SkipInstaller
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: launcher/src-tauri -> ../../target/cargo/launcher
+          cache-bin: false
+      - name: Build launcher
+        run: .\scripts\build-release.ps1 -TargetDir target/cargo -BuildOnly Launcher -RunId $env:GITHUB_RUN_ID
+      - uses: actions/upload-artifact@v7
+        with:
+          name: launcher-inputs
+          path: target/cargo/launcher/release/larp-launcher.exe
+          retention-days: 1
+          if-no-files-found: error
+
+  package:
+    needs: [runtime, launcher]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime-inputs
+          path: target
+      - uses: actions/download-artifact@v8
+        with:
+          name: launcher-inputs
+          path: target/cargo/launcher/release
+      - name: Verify and package this run's binaries
+        run: .\scripts\build-release.ps1 -TargetDir target/cargo -SkipBuild -SkipInstaller -RunId $env:GITHUB_RUN_ID
       - name: Upload Windows x64 ZIP
         uses: actions/upload-artifact@v7
         with:
