@@ -1475,6 +1475,19 @@ fn normalize_unit_circle(x: f32, y: f32) -> (f32, f32) {
     if len > 1.0 { (x / len, y / len) } else { (x, y) }
 }
 
+/// Return the extra pad button and lean axis for the driving modifiers.
+fn driving_modifiers(b: &Bindings, keys: &[KeyState], phone: bool) -> (u32, f32) {
+    let shift = key_held(keys, 0x10);
+    // Driving normally reserves Shift for leaning. Only restore the user's A
+    // binding on the phone, and respect left/right-specific bindings.
+    let confirm = phone && shift && b.buttons.iter().any(|&(vk, bit)| {
+        bit == A && matches!(vk, 0x10 | 0xA0 | 0xA1) && key_held(keys, vk)
+    });
+    let forward = u8::from(shift && !confirm) as f32;
+    let back = u8::from(key_held(keys, 0x11)) as f32;
+    (if confirm { A } else { 0 }, forward - back)
+}
+
 /// Evaluates the virtual gamepad state for the current seat, UI mode, and held keys.
 #[allow(clippy::too_many_arguments)]
 fn eval_pad(
@@ -1600,9 +1613,9 @@ fn eval_pad(
                 buttons |= RIGHT_SHOULDER;
             }
         }
-        let lean_fwd = u8::from(key_held(keys, 0x10)) as f32;
-        let lean_back = u8::from(key_held(keys, 0x11)) as f32;
-        let lean = lean_fwd - lean_back;
+        let phone = !radial_wheel && !quick_nav_held && crate::native_actions::driving_phone_active();
+        let (confirm, lean) = driving_modifiers(b, keys, phone);
+        buttons |= confirm;
         // In Cinematic / scripted vehicle cameras, let W/S also drive left_y when
         // Shift/Ctrl are not held so scripted vehicle minigames keep W/S on Left Stick.
         left_y = if cinematic && lean == 0.0 {
@@ -2340,6 +2353,23 @@ mod tests {
         assert_eq!(b.aircraft_yaw_left, 5);
         assert_eq!(b.aircraft_yaw_right, 6);
         assert_eq!(b.right_stick_mouse, 0xA4);
+    }
+
+    #[test]
+    fn phone_restores_shift_confirm_without_leaning_while_driving() {
+        let b = stock_bindings();
+        for shift in [0xA0, 0xA1] {
+            let keys = [ks(b'W'), ks(shift)];
+            assert_eq!(driving_modifiers(&b, &keys, false), (0, 1.0));
+            assert_eq!(driving_modifiers(&b, &keys, true), (A, 0.0));
+            assert_eq!(driving_modifiers(&b, &[], true), (0, 0.0));
+        }
+        let custom = parse("A = RShift, Enter\nWheelPhoneScroll = 0\n").unwrap();
+        assert_eq!(driving_modifiers(&custom, &[ks(0xA0)], true), (0, 1.0));
+        assert_eq!(driving_modifiers(&custom, &[ks(0xA1)], true), (A, 0.0));
+        assert_eq!(driving_modifiers(&custom, &[ks(0xA2)], true), (0, -1.0));
+        let enter = parse("A = Enter\n").unwrap();
+        assert_eq!(driving_modifiers(&enter, &[ks(0xA0)], true), (0, 1.0));
     }
 
     #[test]

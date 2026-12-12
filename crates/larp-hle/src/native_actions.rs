@@ -391,8 +391,8 @@ fn wheel_scene(contexts: impl Iterator<Item = u32>) -> WheelScene {
     if phone_layer && scene == WheelScene::World { WheelScene::Phone } else { scene }
 }
 
-/// Called only for pending wheel input, under SYSTEM_LOCK on the verified build's input thread.
-unsafe fn read_wheel_scene(base: usize) -> WheelScene {
+/// Read under SYSTEM_LOCK on the verified build's input thread.
+unsafe fn read_input_scene(base: usize) -> WheelScene {
     let slots = unsafe { ((base + CONTEXT_SLOTS) as *const u32).read_unaligned() };
     if slots > 0x100 {
         return WheelScene::Blocked;
@@ -593,6 +593,11 @@ pub(crate) fn phone_wheel_direction() -> Option<PhoneDirection> {
     wheel_pulse().phone_direction(now_ms())
 }
 
+/// Phone confirmation must work even when the user hasn't scrolled.
+pub(crate) fn driving_phone_active() -> bool {
+    DRIVING_PHONE.load(Ordering::Acquire)
+}
+
 /// Records an in-world `WM_MOUSEWHEEL` delta.
 pub(crate) fn note_wheel(delta: i32) {
     if BASE.load(Ordering::Acquire) == 0 || delta == 0 {
@@ -619,6 +624,7 @@ pub(crate) fn clear_wheel() {
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static KBM_SUBSCRIBED: AtomicBool = AtomicBool::new(false);
+static DRIVING_PHONE: AtomicBool = AtomicBool::new(false);
 static STICK_CONTEXT: AtomicU8 = AtomicU8::new(StickContext::Idle as u8);
 static FRAME_COUNT: AtomicU64 = AtomicU64::new(0);
 static FORCE_RESCAN: AtomicBool = AtomicBool::new(false);
@@ -774,7 +780,9 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
         let due_scan = FORCE_RESCAN.swap(false, Ordering::AcqRel) || frame % SCAN_CADENCE == 0;
 
         let pending = subscribed && cfg.enabled && wheel_pulse().pending();
-        let mut scene = None;
+        let driving = crate::vehicle::keyboard_driving()
+            && matches!(crate::vehicle::seat(), crate::vehicle::Seat::Driver | crate::vehicle::Seat::BoatDriver);
+        let scene;
         let mut wheel_allowed = false;
         // SAFETY: acquires the control system's own lock around control/source-map reads & patches.
         unsafe {
@@ -812,14 +820,19 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
                             usize::from(ctl) < count && control_enabled(ptr, count, ctl)
                         })
                     });
-                    scene = Some(if st.controls_len == 0 {
-                        WheelScene::Blocked
-                    } else {
-                        // A disabled phone binding must not pass its wheel events to world actions.
-                        read_wheel_scene(base)
-                    });
                 }
             }
+            // Share the scene read, but never create a wheel event just to update Shift.
+            let current = if (pending || driving) && st.controls_len != 0 {
+                read_input_scene(base)
+            } else {
+                WheelScene::Blocked
+            };
+            DRIVING_PHONE.store(
+                driving && matches!(current, WheelScene::PhoneHome | WheelScene::Phone),
+                Ordering::Release,
+            );
+            scene = pending.then_some(current);
             drop(st);
             unlock(base + SYSTEM_LOCK);
         }

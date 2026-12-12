@@ -17,6 +17,8 @@ const PROLOGUE: &[u8] = &[
 ];
 const CALLS: [usize; 3] = [0x0053_2bbd, 0x00a4_ab54, 0x0146_3c01];
 const UNARMED: u32 = 0xa271_9263;
+const RIGHT: u8 = 1;
+const BACK: u8 = (1 << 4) | (1 << 5);
 const SETTLE_MS: u64 = 1000;
 const TOOLS: [u32; 3] = [0x316c_3f7e, 0x44e7_75a3, 0x6260_cdb7]; // binoculars, flashlight, rod
 static VERIFIED: AtomicBool = AtomicBool::new(false);
@@ -93,21 +95,30 @@ fn carried(manager: u64) -> Option<[Guid; 6]> {
     for (id, record) in ids.iter_mut().zip(records.chunks_exact(0x28)) {
         let current = word(&record[8..]);
         if current != 0 {
+            // Compare the full identifier with the inventory entry. Only the
+            // all-zero value denotes an empty slot.
             *id = Guid::from_bytes(&read::<16>(address(current)?)?);
-            if id.0.contains(&0) {
-                *id = Guid::default();
-            }
         }
     }
     Some(ids)
 }
 
 // Keep the order stable as items move between the right hand and other slots.
-fn category(hash: u32, slots: u32, firearm: bool, has_ammo: bool) -> Option<u8> {
-    if slots & 1 == 0 || hash == 0 || hash == UNARMED || TOOLS.contains(&hash) {
+fn category(hash: u32, slots: u8, live: u8, firearm: bool, has_ammo: bool) -> Option<u8> {
+    if live == 0 || hash == 0 || hash == UNARMED || TOOLS.contains(&hash) {
         return None;
     }
-    if slots >> 4 != 0 {
+    // The slot tables describe possible placements. A carried long gun can list
+    // just its sling. Keep its position when it moves from the back to the hand.
+    if slots & RIGHT == 0 {
+        let on_back = live & BACK != 0;
+        let held = live & RIGHT != 0 && (slots & BACK != 0 || slots == 0);
+        if firearm && (on_back || held) {
+            return Some(2);
+        }
+        return None;
+    }
+    if slots & BACK != 0 {
         Some(2) // back
     } else if slots & 0b1100 != 0 {
         Some(1) // holster
@@ -120,12 +131,7 @@ fn category(hash: u32, slots: u32, firearm: bool, has_ammo: bool) -> Option<u8> 
     }
 }
 
-fn classify(item: u64) -> Option<(u8, u32)> {
-    let part = pointer(item + 0x78)?;
-    let def = pointer(part + 0x28)?;
-    let info = pointer(def + 0x10)?;
-    let hash = number(info + 0x20)?;
-    let config = pointer(part + 0x30).or_else(|| pointer(def + 0x100))?;
+fn slot_mask(config: u64) -> Option<u8> {
     let mut mask = 0;
     for off in [0x28, 0x30, 0x38] {
         let Some(list) = pointer(config + off).and_then(|p| pointer(p + 0x10)) else {
@@ -146,6 +152,19 @@ fn classify(item: u64) -> Option<(u8, u32)> {
             }
         }
     }
+    Some(mask)
+}
+
+fn classify(item: u64, live: u8) -> Option<(u8, u32)> {
+    let part = pointer(item + 0x78)?;
+    let def = pointer(part + 0x28)?;
+    let info = pointer(def + 0x10)?;
+    let hash = number(info + 0x20)?;
+    let mask = pointer(part + 0x30)
+        .and_then(slot_mask)
+        .filter(|&m| m != 0)
+        .or_else(|| pointer(def + 0x100).and_then(slot_mask))
+        .unwrap_or(0);
     let firearm = read::<1>(info + 0x364)?[0] & 2 != 0;
     let ammo = !firearm
         && u16::from_le_bytes(read(info + 0x118)?) != 0
@@ -154,7 +173,7 @@ fn classify(item: u64) -> Option<(u8, u32)> {
             .and_then(|first| pointer(first + 0x28))
             .and_then(|ammo| number(ammo + 0x20))
             .is_some_and(|hash| hash != 0);
-    Some((category(hash, mask, firearm, ammo)?, hash))
+    Some((category(hash, mask, live, firearm, ammo)?, hash))
 }
 
 fn choices(inventory: u64, carried: &[Guid; 6]) -> Option<Vec<Guid>> {
@@ -171,25 +190,53 @@ fn choices(inventory: u64, carried: &[Guid; 6]) -> Option<Vec<Guid>> {
 fn ordered(
     bytes: &[u8],
     carried: &[Guid; 6],
-    describe: impl Fn(u64) -> Option<(u8, u32)>,
+    describe: impl Fn(u64, u8) -> Option<(u8, u32)>,
 ) -> Vec<Guid> {
     let mut items = Vec::with_capacity(6);
+    let mut matched = 0u8;
+    let mut included = 0u8;
     for group in bytes.chunks_exact(0x190) {
         for (&state, entry) in group[..16].iter().zip(group[16..].chunks_exact(24)) {
             if state & 0x80 != 0 {
                 continue;
             }
             let id = Guid::from_bytes(entry);
-            if id == Guid::default() || !carried.contains(&id) {
+            if id == Guid::default() {
                 continue;
             }
-            if let Some(key) = address(word(&entry[16..])).and_then(&describe) {
+            let mut live = 0u8;
+            for (index, &slot) in carried.iter().enumerate() {
+                if slot == id {
+                    live |= 1 << index;
+                }
+            }
+            if live == 0 {
+                continue;
+            }
+            matched |= live;
+            if let Some(key) = address(word(&entry[16..])).and_then(|addr| describe(addr, live)) {
+                included |= live;
                 items.push((key, id));
             }
         }
     }
     items.sort_unstable();
     items.dedup_by_key(|item| item.1);
+    tracing::info!(
+        back_occupied = carried[4..]
+            .iter()
+            .filter(|&&id| id != Guid::default())
+            .count(),
+        back_matched = (matched & BACK).count_ones(),
+        back_included = (included & BACK).count_ones(),
+        categories = ?items.iter().map(|&((class, _), _)| match class {
+            0 => "melee",
+            1 => "sidearm",
+            2 => "long",
+            _ => "other",
+        }).collect::<Vec<_>>(),
+        "native actions: loadout slots"
+    );
     std::iter::once(Guid::default())
         .chain(items.into_iter().map(|item| item.1))
         .collect()
@@ -214,11 +261,11 @@ fn next(
     if items.len() < 2 {
         return None;
     }
-    // The hand may still show the old item during the equip animation. A different hand
-    // or character, a removed item or a pause immediately hands control back to the game.
+    // While switching items the hand can briefly go empty after stowing the old one.
+    // A different equipped item, a player change or a removed target cancels the prediction.
     let pending = previous.filter(|p| {
         p.player == player
-            && p.from == hand
+            && (p.from == hand || hand == Guid::default())
             && now.saturating_sub(p.at) < SETTLE_MS
             && items.contains(&p.to)
     });
@@ -346,21 +393,76 @@ mod tests {
     }
 
     #[test]
-    fn carried_only_skips_storage_tools_and_duplicate_slots() {
+    fn back_slots_stay_in_the_cycle_while_drawing_and_stowing() {
+        for back in [1 << 4, 1 << 5] {
+            for config in [0, back, back | RIGHT] {
+                assert_eq!(category(9, config, back, true, false), Some(2));
+                assert_eq!(category(9, config, RIGHT, true, false), Some(2));
+                assert_eq!(category(9, config, 0, true, false), None);
+            }
+            assert_eq!(category(9, back, back, false, false), None);
+        }
+        let items = [EMPTY, A, B, C];
+        let drawing = next(&items, 1, A, None, Down, 0);
+        assert_eq!(drawing.unwrap().to, B);
+        assert_eq!(next(&items, 1, EMPTY, drawing, Down, 160).unwrap().to, C);
+        assert_eq!(next(&items, 1, EMPTY, drawing, Up, 160).unwrap().to, A);
+        assert_eq!(
+            next(&items, 1, EMPTY, drawing, Down, SETTLE_MS).unwrap().to,
+            A
+        );
+    }
+
+    fn inventory_group(ids: &[Guid]) -> [u8; 0x190] {
         let mut group = [0xffu8; 0x190];
-        for (i, id) in [C, A, B, A].iter().enumerate() {
+        for (i, id) in ids.iter().enumerate() {
             group[i] = 0;
-            let start = 16 + i * 24;
-            for (dest, value) in
-                group[start..]
+            let offset = 16 + i * 24;
+            for (bytes, value) in
+                group[offset..]
                     .chunks_exact_mut(8)
                     .zip([id.0[0], id.0[1], 0x10000 + 8 * i as u64])
             {
-                dest.copy_from_slice(&value.to_le_bytes());
+                bytes.copy_from_slice(&value.to_le_bytes());
             }
         }
+        group
+    }
+
+    #[test]
+    fn two_sidearms_and_two_long_guns_follow_the_hand_in_both_directions() {
+        let d = Guid([7, 0]);
+        let stored = Guid([9, 10]);
+        let group = inventory_group(&[A, B, C, d, stored]);
+        let ring = [EMPTY, A, B, C, d];
+        for (i, hand) in ring.into_iter().enumerate() {
+            let mut slots = [hand, EMPTY, A, B, C, d];
+            if i != 0 {
+                slots[i + 1] = EMPTY;
+            }
+            let choices = ordered(&group, &slots, |addr, live| {
+                let n = ((addr - 0x10000) / 8) as usize;
+                let config = [RIGHT | 4, RIGHT | 8, 16, 32][n];
+                let hash = 10 + n as u32;
+                Some((category(hash, config, live, true, false)?, hash))
+            });
+            assert_eq!(choices, ring);
+            assert_eq!(
+                next(&choices, 1, hand, None, Down, 0).unwrap().to,
+                ring[(i + 1) % 5]
+            );
+            assert_eq!(
+                next(&choices, 1, hand, None, Up, 0).unwrap().to,
+                ring[(i + 4) % 5]
+            );
+        }
+    }
+
+    #[test]
+    fn carried_only_skips_storage_tools_and_duplicate_slots() {
+        let group = inventory_group(&[C, A, B, A]);
         let ids = [A, EMPTY, A, B, EMPTY, EMPTY];
-        let ring = ordered(&group, &ids, |addr| {
+        let ring = ordered(&group, &ids, |addr, _| {
             assert_ne!(addr, 0x10000, "stored item should never be examined");
             if addr == 0x10010 {
                 Some((1, 10))
@@ -370,11 +472,11 @@ mod tests {
         });
         assert_eq!(ring, [EMPTY, B, A]);
         for tool in TOOLS {
-            assert!(category(tool, 0b111111, true, true).is_none());
+            assert!(category(tool, 0b111111, BACK, true, true).is_none());
         }
-        assert!(category(9, 1, false, false).is_none());
-        assert!(category(9, 2, true, true).is_none());
-        assert!(category(9, 3, false, false).is_some());
-        assert!(category(9, 1, true, false).is_some());
+        assert!(category(9, 1, RIGHT, false, false).is_none());
+        assert!(category(9, 2, 2, true, true).is_none());
+        assert!(category(9, 3, RIGHT, false, false).is_some());
+        assert!(category(9, 1, RIGHT, true, false).is_some());
     }
 }
