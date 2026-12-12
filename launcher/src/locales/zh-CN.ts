@@ -906,7 +906,7 @@ export default {
   "Sync interval": "垂直同步间隔",
   "Synced with settings.ini and the launcher config. Changes save automatically and apply the next time the game starts.": "与 settings.ini 和启动器配置同步。修改会自动保存，下次启动游戏时生效。",
   "System Default": "系统默认",
-  "System Default follows Windows.": "选择「系统默认」时，语言跟随 Windows。",
+  "System Default follows Windows.": "系统默认跟随 Windows。F9 和 F10 菜单在下次启动游戏时切换语言。",
   "System drive": "系统盘",
   "System managed": "由系统管理",
   "System managed, but only {0} GB free on {1} — Windows needs ~20 GB free to grow the pagefile or the game can crash with os error 1455.": "页面文件已由系统管理，但 {1} 仅剩 {0} GB。Windows 需要约 20 GB 可用空间来扩展页面文件，否则游戏可能崩溃并报错 os error 1455。",

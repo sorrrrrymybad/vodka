@@ -936,7 +936,7 @@ export default {
   "Sync interval": "垂直同步間隔",
   "Synced with settings.ini and the launcher config. Changes save automatically and apply the next time the game starts.": "與 settings.ini 和啟動器設定同步。修改會自動儲存，下次啟動遊戲時生效。",
   "System Default": "系統預設",
-  "System Default follows Windows.": "選擇「系統預設」時，語言會跟隨 Windows。",
+  "System Default follows Windows.": "系統預設跟隨 Windows。F9 和 F10 選單會在下次啟動遊戲時切換語言。",
   "System drive": "系統磁碟機",
   "System managed": "由系統管理",
   "System managed, but only {0} GB free on {1} — Windows needs ~20 GB free to grow the pagefile or the game can crash with os error 1455.": "分頁檔已由系統管理，但 {1} 僅剩 {0} GB。Windows 需要約 20 GB 可用空間來擴充分頁檔，否則遊戲可能當機並顯示 os error 1455。",

@@ -339,7 +339,8 @@ mod sampler {
     use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
     use std::time::{Duration, Instant};
 
-    use super::super::{Band, CornerOutput, Panel, Place as OverlayPlace, Prepared, Row, Span, Tone, mark_shown, prepare_corner};
+    use super::super::i18n::{fill, t};
+    use super::super::{Band, CornerOutput, Panel, Place as OverlayPlace, Prepared, Row, Span, Tone, columns, mark_shown, prepare_corner};
     use crate::hostmem::{Place, Pool};
     use super::{BUSY, COPIED, Ordering, PRESENTS, Size, TOGGLES, toggles};
 
@@ -585,7 +586,7 @@ mod sampler {
     /// A span that ends at the panel's right edge.
     fn right(text: impl Into<String>, tone: Tone) -> Span {
         let text = text.into();
-        span(COLUMNS.saturating_sub(text.chars().count() as u16), text, tone)
+        span(COLUMNS.saturating_sub(columns(&text)), text, tone)
     }
 
     /// A row of a label at the left and its value at the right.
@@ -615,11 +616,17 @@ mod sampler {
             Some(target) => {
                 // Keep both figures within four columns, even on cards over 99 GB.
                 let precision = usize::from(used.max(target) < 99.95);
-                format!("used {used:.precision$}  target {target:.precision$} GB")
+                fill(
+                    t("perf.usedTarget", "used {used}  target {target} GB"),
+                    &[("used", &format!("{used:.precision$}")), ("target", &format!("{target:.precision$}"))],
+                )
             }
-            None => format!("used {used:.1} GB"),
+            None => fill(t("perf.used", "used {used} GB"), &[("used", &format!("{used:.1}"))]),
         };
-        [line("VRAM", usage, tone), line("DXGI budget", format!("{:.1} GB", gb(budget)), Tone::Value)]
+        [
+            line("VRAM", usage, tone),
+            line(t("perf.budget", "DXGI budget"), format!("{:.1} GB", gb(budget)), Tone::Value),
+        ]
     }
 
     /// A size as the pools' rows give it: GB with a decimal from 1 GB on,
@@ -664,10 +671,13 @@ mod sampler {
         let other = super::super::other_rgb();
         let unnamed_c = super::super::unnamed_rgb();
         let a = crate::hostmem::now();
-        let mut parts: Vec<(&str, u64, [u8; 3])> =
-            a.largest(Place::Card).into_iter().map(|(p, bytes)| (p.name(), bytes, colour(p))).collect();
+        let mut parts: Vec<(&str, u64, [u8; 3])> = a
+            .largest(Place::Card)
+            .into_iter()
+            .map(|(p, bytes)| (t(&format!("pool.{}", p.name()), p.name()), bytes, colour(p)))
+            .collect();
         if a.free[Place::Card as usize] > 0 {
-            parts.push(("heaps' free space", a.free[Place::Card as usize], free));
+            parts.push((t("perf.heapsFree", "heaps' free space"), a.free[Place::Card as usize], free));
         }
         parts.sort_by_key(|&(_, bytes, _)| std::cmp::Reverse(bytes));
         let named = a.total(Place::Card);
@@ -682,12 +692,12 @@ mod sampler {
         rows.push(meter(stacked, Some(share(budget)), 4));
         if unnamed > 0 {
             let at = parts.iter().position(|p| p.1 < unnamed).unwrap_or(parts.len());
-            parts.insert(at, ("named by no pool", unnamed, unnamed_c));
+            parts.insert(at, (t("perf.unnamed", "named by no pool"), unnamed, unnamed_c));
         }
         let small: u64 = parts.iter().filter(|p| p.1 < ROW_LEAST).map(|p| p.1).sum();
         parts.retain(|p| p.1 >= ROW_LEAST);
         if small > 0 {
-            parts.push(("the smaller ones", small, other));
+            parts.push((t("perf.smaller", "the smaller ones"), small, other));
         }
         for (name, bytes, c) in parts {
             // The remainder's name in the panel's dim tone: its colour is
@@ -696,6 +706,47 @@ mod sampler {
             let spans = vec![span(0, name, tone), right(size(bytes), Tone::Text)];
             rows.push(Row { band: Band::Plain, spans });
             rows.push(meter(vec![(share(bytes), c)], None, 2));
+        }
+    }
+
+    #[cfg(test)]
+    mod translated_layout_tests {
+        use crate::overlay::i18n::{Lang, fill, in_lang, strings};
+        use crate::overlay::columns_in;
+        use super::COLUMNS;
+
+        /// The Chinese labels of the panel's rows leave room for the
+        /// values beside them, each at the widest it can be.
+        #[test]
+        fn the_translated_labels_leave_room_for_their_values() {
+            for lang in [Lang::ZhCn, Lang::ZhTw] {
+                let label = |key: &str| in_lang(lang, key, "").to_owned();
+                let mut rows = vec![
+                    (label("perf.render"), "7680x4320 > 7680x4320".to_owned()),
+                    (label("perf.budget"), "192.0 GB".to_owned()),
+                    (label("perf.frameWarp"), label("perf.missingDll")),
+                    (label("perf.low1"), "999 fps 9999.9 ms".to_owned()),
+                    (label("perf.low01"), "999 fps 9999.9 ms".to_owned()),
+                    (label("perf.longest"), "999 fps 9999.9 ms".to_owned()),
+                    (label("perf.busiest"), "100%".to_owned()),
+                    (label("perf.shared"), "99.9 / 99.9 GB".to_owned()),
+                    (label("perf.pipelines"), "999".to_owned()),
+                    (
+                        label("perf.compiling"),
+                        fill(in_lang(lang, "perf.compilingNow", ""), &[("making", &999), ("queued", &999)]),
+                    ),
+                ];
+                for &(key, name) in strings(lang) {
+                    if key.starts_with("pool.") || matches!(key, "perf.heapsFree" | "perf.unnamed" | "perf.smaller") {
+                        rows.push((name.to_owned(), "99.9 GB".to_owned()));
+                    }
+                }
+                for (label, value) in rows {
+                    assert!(!label.is_empty(), "{lang:?} has a row without a label");
+                    let taken = columns_in(lang, &label) + 1 + columns_in(lang, &value);
+                    assert!(taken <= COLUMNS, "{lang:?} {label} | {value}: {taken} columns");
+                }
+            }
         }
     }
 
@@ -743,13 +794,14 @@ mod sampler {
             }
             let mut rows = vec![Row { band: Band::Head, spans: head }];
             if let Some([rw, rh, ow, oh]) = crate::dlss::dispatch_sizes() {
-                rows.push(line("Render", format!("{rw}x{rh} > {ow}x{oh}"), Tone::Value));
+                rows.push(line(t("perf.render", "Render"), format!("{rw}x{rh} > {ow}x{oh}"), Tone::Value));
             }
             if Size::of(self.toggles) == Size::Simple {
+                let label = t("perf.low1", "1% low");
                 if let Some([one, _, _]) = super::frame_lows(self.minute.iter().copied()) {
-                    rows.push(line("1% low", rate_and_time(one), Tone::Value));
+                    rows.push(line(label, rate_and_time(one), Tone::Value));
                 } else {
-                    rows.push(line("1% low", "-", Tone::Dim));
+                    rows.push(line(label, "-", Tone::Dim));
                 }
                 return Panel { columns: COLUMNS, rows };
             }
@@ -775,30 +827,49 @@ mod sampler {
             // The last minute's frames: the slowest hundredth and the
             // slowest thousandth of them, each as the mean of those
             // frames' times (at least one frame), and the longest.
-            if let Some([one, tenth, longest]) = super::frame_lows(self.minute.iter().copied()) {
-                rows.push(line("1% low", rate_and_time(one), Tone::Value));
-                rows.push(line("0.1% low", rate_and_time(tenth), Tone::Value));
-                rows.push(line("longest", rate_and_time(longest), Tone::Dim));
+            let lows = [
+                (t("perf.low1", "1% low"), 0),
+                (t("perf.low01", "0.1% low"), 1),
+                (t("perf.longest", "longest"), 2),
+            ];
+            if let Some(frames) = super::frame_lows(self.minute.iter().copied()) {
+                for (label, which) in lows {
+                    let tone = if which == 2 { Tone::Dim } else { Tone::Value };
+                    rows.push(line(label, rate_and_time(frames[which]), tone));
+                }
             } else {
-                for label in ["1% low", "0.1% low", "longest"] {
+                for (label, _) in lows {
                     rows.push(line(label, "-", Tone::Dim));
                 }
             }
             // The card's last second, from the frame line.
             let [busy, copied] = [&BUSY, &COPIED].map(|v| f32::from_bits(v.load(Ordering::Relaxed)));
             if !busy.is_nan() {
-                rows.push(line("GPU", format!("{busy:.0}%  {copied:.0} MB/frame"), Tone::Value));
+                let value = fill(
+                    t("perf.gpu", "{busy}%  {copied} {unit}"),
+                    &[
+                        ("busy", &format!("{busy:.0}")),
+                        ("copied", &format!("{copied:.0}")),
+                        ("unit", &t("perf.mbPerFrame", "MB/frame")),
+                    ],
+                );
+                rows.push(line("GPU", value, Tone::Value));
             }
             // The processors: this process's share of all of them, and the
             // whole PC's (near 100% the PC is the limit, not the card).
             if let Some((own, pc, busiest)) = super::cpu_percent() {
                 let tone = if pc >= 90.0 { Tone::Fixed } else { Tone::Value };
-                rows.push(line("CPU", format!("{own:.0}%  PC {pc:.0}%"), tone));
+                let value = fill(
+                    t("perf.cpu", "{own}%  PC {pc}%"),
+                    &[("own", &format!("{own:.0}")), ("pc", &format!("{pc:.0}"))],
+                );
+                rows.push(line("CPU", value, tone));
+                let label = t("perf.busiest", "busiest thread");
                 if let Some(busiest) = busiest {
                     let tone = if busiest >= 90.0 { Tone::Fixed } else { Tone::Value };
-                    rows.push(line("busiest thread", format!("{busiest:.0}%"), tone));
+                    rows.push(line(label, format!("{busiest:.0}%"), tone));
                 } else {
-                    rows.push(line("busiest thread", "-", Tone::Dim));
+                    rows.push(line(label, "-", Tone::Dim));
                 }
             }
             // Memory: the process's private memory in the PC's physical
@@ -814,7 +885,8 @@ mod sampler {
                 memory(&mut rows, g[0][0], g[0][1]);
                 if g[1][1] >= 1 << 29 {
                     let tone = if g[1][1] > g[1][0] { Tone::Fixed } else { Tone::Value };
-                    rows.push(line("shared", format!("{:.1} / {:.1} GB", gb(g[1][1]), gb(g[1][0])), tone));
+                    let value = format!("{:.1} / {:.1} GB", gb(g[1][1]), gb(g[1][0]));
+                    rows.push(line(t("perf.shared", "shared"), value, tone));
                 }
             }
             // Reflex 2 Frame Warp metrics (only shown in the expanded panel when enabled).
@@ -827,9 +899,11 @@ mod sampler {
             // made, those being made now and those queued behind them (the
             // queue's count holds both).
             let [made, loaded, making, waiting] = crate::pipeline::host_counts();
-            rows.push(line("pipelines", format!("{}", made + loaded), Tone::Value));
+            rows.push(line(t("perf.pipelines", "pipelines"), format!("{}", made + loaded), Tone::Value));
             if waiting > 0 {
-                rows.push(line("compiling", format!("{making} now, {} queued", waiting.saturating_sub(making)), Tone::Fixed));
+                let queued = waiting.saturating_sub(making);
+                let value = fill(t("perf.compilingNow", "{making} now, {queued} queued"), &[("making", &making), ("queued", &queued)]);
+                rows.push(line(t("perf.compiling", "compiling"), value, Tone::Fixed));
             }
             Panel { columns: COLUMNS, rows }
         }
@@ -837,23 +911,24 @@ mod sampler {
 
     /// Formats 1–2 compact Reflex 2 Frame Warp rows guaranteed to fit in [`COLUMNS`] (30).
     fn framewarp_rows(fw: crate::framewarp::OverlayStats) -> Vec<(&'static str, String, Tone)> {
-        let mut out = Vec::with_capacity(2);
+        let mut out = Vec::with_capacity(3);
+        let label = t("perf.frameWarp", "frame warp");
         if fw.missing_dll {
-            out.push(("frame warp", "no latewarp DLL".into(), Tone::Fixed));
+            out.push((label, t("perf.missingDll", "no latewarp DLL").into(), Tone::Fixed));
             return out;
         }
         if !fw.trusted {
-            out.push(("frame warp", "calibrating".into(), Tone::Dim));
+            out.push((label, t("perf.calibrating", "calibrating").into(), Tone::Dim));
             return out;
         }
         if fw.backend == 0 && fw.warped_frames == 0 {
-            out.push(("frame warp", "Reflex 2 ready".into(), Tone::Dim));
+            out.push((label, t("perf.ready", "Reflex 2 ready").into(), Tone::Dim));
             return out;
         }
-        out.push(("frame warp", "Reflex 2".into(), Tone::Rgb(super::super::ok_rgb())));
-        out.push(("input age", format!("{:.1} ms", fw.age_ms), Tone::Value));
+        out.push((label, "Reflex 2".into(), Tone::Rgb(super::super::ok_rgb())));
+        out.push((t("perf.inputAge", "input age"), format!("{:.1} ms", fw.age_ms), Tone::Value));
         let gpu_ms = fw.gpu_us as f64 / 1000.0;
-        out.push(("warp gpu", format!("{gpu_ms:.2} ms  {:.1} deg", fw.warp_deg), Tone::Value));
+        out.push((t("perf.warpGpu", "warp gpu"), format!("{gpu_ms:.2} ms  {:.1} deg", fw.warp_deg), Tone::Value));
         out
     }
 
@@ -864,13 +939,19 @@ mod sampler {
 
         #[test]
         fn vram_rows_distinguish_target_from_dxgi_budget() {
+            use crate::overlay::i18n::Lang;
+            let (used, target, budget) = match Lang::current() {
+                Lang::En => ("used 8.0 GB", "used 10.0  target 8.0 GB", "DXGI budget"),
+                Lang::ZhCn => ("已用 8.0 GB", "已用 10.0  目标 8.0 GB", "DXGI 预算"),
+                Lang::ZhTw => ("已用 8.0 GB", "已用 10.0  目標 8.0 GB", "DXGI 預算"),
+            };
             let rows = vram_rows(10 << 30, Some(8 << 30), 9 << 30);
-            assert_eq!(rows[0], line("VRAM", "used 10.0  target 8.0 GB", Tone::Fixed));
-            assert_eq!(rows[1], line("DXGI budget", "9.0 GB", Tone::Value));
+            assert_eq!(rows[0], line("VRAM", target, Tone::Fixed));
+            assert_eq!(rows[1], line(budget, "9.0 GB", Tone::Value));
             let rows = vram_rows(9 << 30, Some(8 << 30), 9 << 30);
             assert_eq!(rows[0].spans[1].tone, Tone::Value);
             let rows = vram_rows(8 << 30, None, 9 << 30);
-            assert_eq!(rows[0], line("VRAM", "used 8.0 GB", Tone::Value));
+            assert_eq!(rows[0], line("VRAM", used, Tone::Value));
         }
 
         #[test]
@@ -878,8 +959,8 @@ mod sampler {
             for capacity in [96u64, 128, 192] {
                 for row in vram_rows(capacity << 30, Some((capacity - 6) << 30), (capacity - 1) << 30) {
                     let value = &row.spans[1];
-                    assert!(row.spans[0].text.len() < value.column as usize);
-                    assert_eq!(value.column as usize + value.text.len(), COLUMNS as usize);
+                    assert!(columns(&row.spans[0].text) < value.column);
+                    assert_eq!(value.column + columns(&value.text), COLUMNS);
                 }
             }
         }
@@ -918,7 +999,7 @@ mod sampler {
             for stats in cases {
                 for (label, value, _) in framewarp_rows(stats) {
                     assert!(
-                        label.len() + 1 + value.len() <= COLUMNS as usize,
+                        columns(label) + 1 + columns(&value) <= COLUMNS,
                         "row too wide: '{label}' + '{value}' > {COLUMNS}"
                     );
                 }
