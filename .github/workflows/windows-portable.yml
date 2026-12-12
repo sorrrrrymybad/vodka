@@ -1,0 +1,45 @@
+# Created by Sorrymybad
+name: Windows portable
+
+on:
+  push:
+    branches: [custom]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-portable-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pnpm
+        run: npm install --global pnpm@11.21.0
+      - name: Build and verify portable package
+        run: .\scripts\build-release.ps1 -SkipInstaller
+      - name: Upload Windows x64 ZIP
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/vodka-win64.zip
+          archive: false
+          if-no-files-found: error
+      - name: Upload SHA-256 checksum
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/SHA256SUMS.txt
+          archive: false
+          if-no-files-found: error
