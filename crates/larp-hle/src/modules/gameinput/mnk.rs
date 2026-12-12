@@ -304,6 +304,8 @@ impl Default for VehicleSettings {
 pub(crate) struct NativeActionSettings {
     pub enabled: bool,
     pub wheel_weapon_switch: bool,
+    pub wheel_zoom: bool,
+    pub wheel_phone_scroll: bool,
     pub headlights: u8,
     pub quick_throw: u8,
     pub switch_shoulder: u8,
@@ -316,6 +318,8 @@ impl Default for NativeActionSettings {
         Self {
             enabled: true,
             wheel_weapon_switch: true,
+            wheel_zoom: true,
+            wheel_phone_scroll: true,
             headlights: b'H',
             quick_throw: b'G',
             switch_shoulder: b'X',
@@ -390,6 +394,8 @@ KeyboardDriving = 1
 VehicleAutoCenter = auto
 NativeActions = 1
 WheelWeaponSwitch = 1
+WheelZoom = 1
+WheelPhoneScroll = 1
 Headlights = H
 QuickThrow = G
 SwitchShoulder = X
@@ -734,6 +740,14 @@ fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
         }
         if out.eq_ignore_ascii_case("WheelWeaponSwitch") || out.eq_ignore_ascii_case("wheel_weapon_switch") {
             b.native_actions.wheel_weapon_switch = flag(input).ok_or_else(err)?;
+            continue;
+        }
+        if out.eq_ignore_ascii_case("WheelZoom") || out.eq_ignore_ascii_case("wheel_zoom") {
+            b.native_actions.wheel_zoom = flag(input).ok_or_else(err)?;
+            continue;
+        }
+        if out.eq_ignore_ascii_case("WheelPhoneScroll") || out.eq_ignore_ascii_case("wheel_phone_scroll") {
+            b.native_actions.wheel_phone_scroll = flag(input).ok_or_else(err)?;
             continue;
         }
         if out.eq_ignore_ascii_case("Headlights") || out.eq_ignore_ascii_case("headlights") {
@@ -1648,7 +1662,7 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     FOCUS_CLICK.fetch_and(physical, Relaxed);
     SWALLOWED.fetch_and(physical, Relaxed);
     let swallowed = ignored_buttons() & physical;
-    let ui_pad = super::menumouse::pad(ui, physical);
+    let mut ui_pad = super::menumouse::pad(ui, physical);
     let now = Instant::now();
     static START: OnceLock<Instant> = OnceLock::new();
     let ms = now.duration_since(*START.get_or_init(|| now)).as_millis() as u64;
@@ -1660,10 +1674,20 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         _ => key_held(keys, vk),
     };
 
+    let unlocked = USER_UNLOCKED.load(Relaxed);
+    if ui == UiMode::None
+        && !unlocked
+        && b.native_actions.enabled
+        && b.native_actions.wheel_phone_scroll
+        && !larp_gpu::pipeline::holding_input()
+        && let Some(up) = crate::native_actions::phone_wheel_up()
+    {
+        ui_pad.buttons |= if up { UP } else { DOWN };
+    }
+
     // Hold `RightStickMouse` (default Alt) under `NativeAim = 1` to temporarily
     // pause 1:1 camera look and steer the 360-degree Right Stick with the mouse
     // (carjacking, lockpicking, fishing; ignores Alt+Enter / Alt+Tab).
-    let unlocked = USER_UNLOCKED.load(Relaxed);
     let rs_mouse_held = ui == UiMode::None
         && !unlocked
         && b.right_stick_mouse != 0
@@ -2617,6 +2641,16 @@ mod tests {
         assert_eq!(cin_ws.left_y, 1.0);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn wheel_features_default_on_for_old_bindings_and_toggle_independently() {
+        let old = parse("WheelWeaponSwitch = 0\n").unwrap().native_actions;
+        assert!(!old.wheel_weapon_switch && old.wheel_zoom && old.wheel_phone_scroll);
+        let zoom = parse("wheel_phone_scroll = 0\nWheelZoom = 1\n").unwrap().native_actions;
+        assert!(zoom.wheel_weapon_switch && zoom.wheel_zoom && !zoom.wheel_phone_scroll);
+        let phone = parse("WheelPhoneScroll = 1\nwheel_zoom = 0\n").unwrap().native_actions;
+        assert!(!phone.wheel_zoom && phone.wheel_phone_scroll);
     }
 
     #[test]

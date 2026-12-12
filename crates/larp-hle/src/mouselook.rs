@@ -113,6 +113,7 @@ static STICK_ROUTED: AtomicBool = AtomicBool::new(false);
 static LOOK_LOCKED_BY_BLOCK: AtomicBool = AtomicBool::new(false);
 static RAW_DELTA: AtomicPair = AtomicPair::new();
 static STICK_DELTA: AtomicPair = AtomicPair::new();
+static LAST_ZOOM_US: AtomicU64 = AtomicU64::new(0);
 /// When the look last ran (µs since start), and the block, engine tick (ms),
 /// and counts it took: a second camera blending in during the same engine tick
 /// (or within 1.5 ms) gets the same counts.
@@ -229,13 +230,13 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
     // `0x140e4e51a`/`0x140e4e52c` multiply heading/pitch by `[block + 0x20..+0x28]`
     // and `[block + 0x30..+0x38]`. When disabled, never inject 1:1 mouse deltas
     // into this block.
-    let block_locked = unsafe {
+    let (block_locked, view_scale) = unsafe {
         let count = (block as *const u8).add(0x34c).cast::<u32>().read_unaligned();
         let s20 = (block as *const u8).add(0x20).cast::<f32>().read_unaligned();
         let s24 = (block as *const u8).add(0x24).cast::<f32>().read_unaligned();
         let s30 = (block as *const u8).add(0x30).cast::<f32>().read_unaligned();
         let s34 = (block as *const u8).add(0x34).cast::<f32>().read_unaligned();
-        count == 0 || (s20 == 0.0 && s24 == 0.0) || (s30 == 0.0 && s34 == 0.0)
+        (count == 0 || (s20 == 0.0 && s24 == 0.0) || (s30 == 0.0 && s34 == 0.0), s20)
     };
     let base = BASE.load(Ordering::Relaxed);
     // SAFETY: `ENGINE_TIME_MS` lies in the mapped title image when `base != 0`.
@@ -247,7 +248,13 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
     // A secondary camera can be idle while the live camera still needs
     // this tick's counts. Publish the same decision to routing and FrameWarp.
     let mut tick = TICK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let locked = tick.record(now_us(), now_ms, block_locked);
+    let now = now_us();
+    let locked = tick.record(now, now_ms, block_locked);
+    // The live view scale at +0x20 distinguishes zoom from normal look (larpcity/larp#4843).
+    // Ignore idle secondary blocks and expire the sample if look callbacks stop.
+    if !block_locked || locked {
+        LAST_ZOOM_US.store(if !block_locked && zoom_scale(view_scale) { now } else { 0 }, Ordering::Relaxed);
+    }
     let changed = LOOK_LOCKED_BY_BLOCK.swap(locked, Ordering::Relaxed) != locked;
     if changed {
         larp_gpu::framewarp::set_look_locked(locked);
@@ -415,8 +422,18 @@ fn discard_raw() {
     larp_gpu::framewarp::discard_mouse();
 }
 
+fn zoom_scale(scale: f32) -> bool {
+    scale > 0.02 && scale < 0.95
+}
+
+pub(crate) fn view_zoomed() -> bool {
+    let stamp = LAST_ZOOM_US.load(Ordering::Relaxed);
+    stamp != 0 && now_us().saturating_sub(stamp) < 500_000
+}
+
 /// Discards accumulated raw mouse counts so camera transitions do not jump.
 pub(crate) fn clear_motion() {
+    LAST_ZOOM_US.store(0, Ordering::Relaxed);
     discard_raw();
     STICK_DELTA.clear();
 }
@@ -1790,6 +1807,14 @@ unsafe fn install_menus(base: usize) {
 #[cfg(test)]
 mod tests {
     use super::{AtomicPair, MouseOwner, mouse_owner, rect_inside, registered_raw_devices, share_latched, window_class};
+
+    #[test]
+    fn zoom_requires_a_reduced_live_camera_scale() {
+        assert!(super::zoom_scale(0.45));
+        for scale in [f32::NAN, f32::INFINITY, -1.0, 0.0, 0.02, 0.95, 1.0] {
+            assert!(!super::zoom_scale(scale));
+        }
+    }
 
     #[test]
     fn mouse_owner_tells_ours_from_another_window_or_none() {

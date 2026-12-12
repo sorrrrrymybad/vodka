@@ -16,6 +16,7 @@
 //!    - `WheelDown` / `WheelUp` on foot -> `INPUT_NEXT_WEAPON` / `INPUT_PREV_WEAPON`
 //!      (PC-only created mappings via `0x1405630`, anchored to `INPUT_JUMP`)
 //!    - `WheelDown` / `WheelUp` in Weapon Wheel -> `INPUT_HUD_QUICK_SELECT_NEXT/PREV_ITEM`
+//!    - Zoomed camera -> native zoom, phone -> emulated D-pad up/down
 //!    - `Headlights` (`H`) -> `INPUT_VEH_HEADLIGHT_NEXT` (tap without ducking)
 //!    - `QuickThrow` (`G`) -> `INPUT_QUICK_THROW_AIM`, `INPUT_DETONATE`, `INPUT_SCOPED_DETONATE`
 //!    - `SwitchShoulder` (`X`) -> `INPUT_SWITCH_SHOULDER`
@@ -79,6 +80,10 @@ const KBM_SET_SOURCE_PROLOGUE: [u8; 7] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x
 
 /// Control system globals (RVAs from image base).
 const SYSTEM_LOCK: usize = 0x0ab7_7b98;
+// Top input contexts for build 1.0.2.1 (larpcity/larp#4575).
+const CONTEXT_TOP: usize = 0x041c_b7a0;
+const CONTEXT_SLOTS: usize = 0x0ab7_8814;
+const CONTEXT_USER: usize = 0x0ab7_a315;
 const CONTROLS_COUNT: usize = 0x0ab7_7bd4;
 const CONTROL_SIZE: usize = 0x160;
 /// Offset of the per-frame control state flags byte inside each `0x160`-byte control entry.
@@ -104,7 +109,7 @@ const LEFT_Y: u32 = 0x3011;
 const RIGHT_X: u32 = 0x3012;
 const RIGHT_Y: u32 = 0x3013;
 
-/// Button copy sources (`0x1020..=0x1028`) and analog combo sources (`0x2200..=0x2208`).
+/// Button copy sources (`0x1020..=0x102a`) and analog combo sources (`0x2200..=0x220a`).
 /// Never overlaps `0x1040`/`0x1041` (cursor buttons).
 const BUTTON_SRC_BASE: u32 = 0x1020;
 const COMBO_SRC_BASE: u32 = 0x2200;
@@ -234,10 +239,21 @@ const SLOT_QUICK_THROW: usize = 5;
 const SLOT_SWITCH_SHOULDER: usize = 6;
 const SLOT_DIVE: usize = 7;
 const SLOT_VEHICLE_AIM: usize = 8;
-const SLOT_COUNT: usize = 9;
+const SLOT_ZOOM_IN: usize = 9;
+const SLOT_ZOOM_OUT: usize = 10;
+const SLOT_COUNT: usize = 11;
+
+// Both console and PC variants share one source per direction (skuza-oss/vodka#789).
+const fn zoom_target(name: &'static str, slot: usize) -> (u32, usize, &'static str) {
+    (joaat(name), slot, name)
+}
 
 /// Existing-mapping actions to patch: `(control_hash, slot, label)`.
-const PATCH_TARGETS: [(u32, usize, &str); 9] = [
+const PATCH_TARGETS: [(u32, usize, &str); 13] = [
+    zoom_target("INPUT_SNIPER_ZOOM_IN_ONLY", SLOT_ZOOM_IN),
+    zoom_target("INPUT_SNIPER_ZOOM_OUT_ONLY", SLOT_ZOOM_OUT),
+    zoom_target("INPUT_SNIPER_ZOOM_IN_SECONDARY", SLOT_ZOOM_IN),
+    zoom_target("INPUT_SNIPER_ZOOM_OUT_SECONDARY", SLOT_ZOOM_OUT),
     (HASH_HUD_QUICK_SELECT_NEXT_ITEM, SLOT_WHEEL_NEXT_HUD, "INPUT_HUD_QUICK_SELECT_NEXT_ITEM"),
     (HASH_HUD_QUICK_SELECT_PREV_ITEM, SLOT_WHEEL_PREV_HUD, "INPUT_HUD_QUICK_SELECT_PREV_ITEM"),
     (HASH_VEH_HEADLIGHT_NEXT, SLOT_HEADLIGHTS, "INPUT_VEH_HEADLIGHT_NEXT"),
@@ -252,9 +268,12 @@ const PATCH_TARGETS: [(u32, usize, &str); 9] = [
 /// Boat aim shares `SLOT_VEHICLE_AIM` with car aim.
 const EXTRA_VEHICLE_AIM_HASH: u32 = HASH_VEH_BOAT_AIM;
 
-/// PC-only controls with no console mapping: created via `MAPPING_CTOR` and kept
-/// active alongside `INPUT_JUMP`.
-const CREATED_TARGETS: [(u32, usize, &str); 2] = [
+/// PC-only controls with no console mapping, created via `MAPPING_CTOR`.
+const CREATED_TARGETS: [(u32, usize, &str); 6] = [
+    zoom_target("INPUT_SNIPER_ZOOM_IN", SLOT_ZOOM_IN),
+    zoom_target("INPUT_SNIPER_ZOOM_OUT", SLOT_ZOOM_OUT),
+    zoom_target("INPUT_SNIPER_ZOOM_IN_ALTERNATE", SLOT_ZOOM_IN),
+    zoom_target("INPUT_SNIPER_ZOOM_OUT_ALTERNATE", SLOT_ZOOM_OUT),
     (HASH_NEXT_WEAPON, SLOT_WHEEL_NEXT_FOOT, "INPUT_NEXT_WEAPON"),
     (HASH_PREV_WEAPON, SLOT_WHEEL_PREV_FOOT, "INPUT_PREV_WEAPON"),
 ];
@@ -330,8 +349,80 @@ enum WheelDir {
     Down,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WheelScene {
+    World,
+    Phone,
+    Blocked,
+}
+
+fn wheel_scene(contexts: impl Iterator<Item = u32>) -> WheelScene {
+    let mut scene = WheelScene::World;
+    for hash in contexts {
+        match hash {
+            // Incoming calls, pause and modal dialogs take precedence over an underlying phone.
+            0x4ee8_38ec | 0x4418_df2d | 0xd60d_9673 => return WheelScene::Blocked,
+            0x908c_e3b8 | 0xeac5_f72d | 0x8887_6a14 | 0x3086_6295 | 0x7f93_b6f9 => scene = WheelScene::Phone,
+            h if h == joaat("PhotoMode") || h == joaat("DocumentMenus") => return WheelScene::Blocked,
+            _ => {}
+        }
+    }
+    scene
+}
+
+/// Called only for pending wheel input, under SYSTEM_LOCK on the verified build's input thread.
+unsafe fn read_wheel_scene(base: usize) -> WheelScene {
+    let slots = unsafe { ((base + CONTEXT_SLOTS) as *const u32).read_unaligned() };
+    if slots > 0x100 {
+        return WheelScene::Blocked;
+    }
+    let user = u32::from(unsafe { ((base + CONTEXT_USER) as *const u8).read() });
+    let top: unsafe extern "win64" fn(*mut u32, u32, u32) = unsafe { std::mem::transmute(base + CONTEXT_TOP) };
+    wheel_scene((0..slots).map(|slot| {
+        let mut hash = 0;
+        unsafe { top(&mut hash, user, slot) };
+        hash
+    }))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WheelTarget {
+    Phone,
+    Radial,
+    Zoom,
+    Cycle,
+}
+
+fn wheel_target(cfg: mnk::NativeActionSettings, scene: WheelScene, radial: bool, zoomed: bool) -> Option<WheelTarget> {
+    if !cfg.enabled || scene == WheelScene::Blocked {
+        None
+    } else if radial {
+        cfg.wheel_weapon_switch.then_some(WheelTarget::Radial)
+    } else if scene == WheelScene::Phone {
+        cfg.wheel_phone_scroll.then_some(WheelTarget::Phone)
+    } else if zoomed && cfg.wheel_zoom {
+        Some(WheelTarget::Zoom)
+    } else {
+        cfg.wheel_weapon_switch.then_some(WheelTarget::Cycle)
+    }
+}
+
+fn wheel_slot(target: WheelTarget, dir: WheelDir) -> Option<usize> {
+    match (target, dir) {
+        (WheelTarget::Phone, _) => None,
+        (WheelTarget::Radial, WheelDir::Down) => Some(SLOT_WHEEL_NEXT_HUD),
+        (WheelTarget::Radial, WheelDir::Up) => Some(SLOT_WHEEL_PREV_HUD),
+        (WheelTarget::Cycle, WheelDir::Down) => Some(SLOT_WHEEL_NEXT_FOOT),
+        (WheelTarget::Cycle, WheelDir::Up) => Some(SLOT_WHEEL_PREV_FOOT),
+        (WheelTarget::Zoom, WheelDir::Down) => Some(SLOT_ZOOM_OUT),
+        (WheelTarget::Zoom, WheelDir::Up) => Some(SLOT_ZOOM_IN),
+    }
+}
+
 #[derive(Default)]
 struct WheelPulse {
+    target: Option<WheelTarget>,
+    incoming: i32,
     rest: i32,
     queue: VecDeque<WheelDir>,
     active: Option<(WheelDir, u64)>,
@@ -339,6 +430,14 @@ struct WheelPulse {
 }
 
 impl WheelPulse {
+    // Keep new window messages separate from the previous scene's queue until the input tick.
+    fn receive(&mut self, delta: i32) {
+        if delta.signum() != self.incoming.signum() {
+            self.incoming = 0;
+        }
+        self.incoming = self.incoming.saturating_add(delta);
+    }
+
     fn scroll(&mut self, delta: i32) {
         if delta == 0 {
             return;
@@ -354,18 +453,35 @@ impl WheelPulse {
         self.rest = self.rest.saturating_add(delta);
         let notches = (self.rest / WHEEL_DELTA).unsigned_abs() as usize;
         self.rest %= WHEEL_DELTA;
-        for _ in 0..notches {
-            if self.queue.len() < WHEEL_QUEUE_MAX {
-                self.queue.push_back(dir);
-            }
+        for _ in 0..notches.min(WHEEL_QUEUE_MAX - self.queue.len()) {
+            self.queue.push_back(dir);
         }
     }
 
     fn clear(&mut self) {
-        self.rest = 0;
-        self.queue.clear();
-        self.active = None;
-        self.free_at = 0;
+        *self = Self::default();
+    }
+
+    fn pending(&self) -> bool {
+        self.incoming != 0 || self.active.is_some() || !self.queue.is_empty()
+    }
+
+    fn route(&mut self, target: Option<WheelTarget>, now: u64) -> Option<usize> {
+        // A queued phone or zoom gesture must never turn into a weapon switch on exit.
+        let incoming = std::mem::take(&mut self.incoming);
+        if target.is_none() || self.target != target {
+            self.clear();
+        }
+        self.target = target;
+        let target = target?;
+        self.scroll(incoming);
+        let dir = self.poll(now);
+        wheel_slot(target, dir?)
+    }
+
+    fn phone_up(&self, now: u64) -> Option<bool> {
+        let (dir, until) = self.active?;
+        (self.target == Some(WheelTarget::Phone) && now < until).then_some(dir == WheelDir::Up)
     }
 
     fn poll(&mut self, now_ms: u64) -> Option<WheelDir> {
@@ -399,13 +515,20 @@ fn now_ms() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
-/// Records an in-world `WM_MOUSEWHEEL` delta for native weapon / Weapon Wheel cycling.
+/// The pad poll only samples the pulse. The game input tick owns its timing and destination.
+pub(crate) fn phone_wheel_up() -> Option<bool> {
+    wheel_pulse().phone_up(now_ms())
+}
+
+/// Records an in-world `WM_MOUSEWHEEL` delta.
 pub(crate) fn note_wheel(delta: i32) {
     if BASE.load(Ordering::Acquire) == 0 || delta == 0 {
         return;
     }
-    if mnk::native_action_settings().is_some_and(|cfg| cfg.enabled && cfg.wheel_weapon_switch) {
-        wheel_pulse().scroll(delta);
+    if !mnk::user_unlocked() && mnk::native_action_settings().is_some_and(|cfg| {
+        cfg.enabled && (cfg.wheel_weapon_switch || cfg.wheel_zoom || cfg.wheel_phone_scroll)
+    }) {
+        wheel_pulse().receive(delta);
     }
 }
 
@@ -536,6 +659,8 @@ pub fn install_for(blake3_hex: &str, base: usize) {
             tracing::info!(
                 native_actions = cfg.enabled,
                 wheel_weapon_switch = cfg.wheel_weapon_switch,
+                wheel_zoom = cfg.wheel_zoom,
+                wheel_phone_scroll = cfg.wheel_phone_scroll,
                 "native actions: hooked input update (instant minigame context + surgical PC actions)"
             );
         }
@@ -567,6 +692,8 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
         let subscribed = KBM_SUBSCRIBED.load(Ordering::Acquire);
         let due_scan = FORCE_RESCAN.swap(false, Ordering::AcqRel) || frame % SCAN_CADENCE == 0;
 
+        let pending = subscribed && cfg.enabled && wheel_pulse().pending();
+        let mut scene = None;
         // SAFETY: acquires the control system's own lock around control/source-map reads & patches.
         unsafe {
             let lock: extern "win64" fn(usize) = std::mem::transmute(base + LOCK_FN);
@@ -594,9 +721,18 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
             }
             if cfg.enabled && subscribed {
                 if due_scan {
-                    bind_actions(base, &mut st);
+                    bind_actions(base, &mut st, cfg.wheel_zoom);
                 }
-                sync_created_mappings(base, &st);
+                sync_created_mappings(base, &st, cfg.wheel_zoom);
+                if pending {
+                    scene = Some(if st.controls_len == 0 {
+                        WheelScene::Blocked
+                    } else if cfg.wheel_phone_scroll {
+                        read_wheel_scene(base)
+                    } else {
+                        WheelScene::World
+                    });
+                }
             }
             drop(st);
             unlock(base + SYSTEM_LOCK);
@@ -604,7 +740,9 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
 
         if subscribed {
             // SAFETY: verified `KBM_SET_SOURCE` & `KBM_DEVICE` on input-update thread.
-            unsafe { feed_slots(base, cfg) };
+            unsafe { feed_slots(base, cfg, scene) };
+        } else {
+            clear_wheel();
         }
     });
 }
@@ -933,7 +1071,7 @@ unsafe fn collect_target_mappings(base: u64, count: usize, cptr: u64, jump_ctl: 
         }
     };
 
-    // 1. Direct control lists for our ~10 target controls + INPUT_JUMP.
+    // 1. Direct control lists for target controls + INPUT_JUMP.
     for i in 0..count {
         let h = unsafe { control_hash(cptr, i) };
         if slot_for_hash(h).is_none() && h != HASH_JUMP {
@@ -1024,9 +1162,8 @@ unsafe fn mirror_active_listing(
     }
 }
 
-/// Patches existing mappings for our surgical PC actions and creates mappings for the
-/// two PC-only weapon-cycle controls (`INPUT_NEXT_WEAPON` / `INPUT_PREV_WEAPON`).
-unsafe fn bind_actions(base: usize, st: &mut EngineState) {
+/// Patches existing mappings and creates missing PC-only cycle and zoom mappings.
+unsafe fn bind_actions(base: usize, st: &mut EngineState, wheel_zoom: bool) {
     let alloc: extern "win64" fn(usize, usize) -> usize = unsafe { std::mem::transmute(base + GAME_ALLOC) };
     let find_insert: extern "win64" fn(usize, *mut u8, *const u32) -> usize =
         unsafe { std::mem::transmute(base + MAP_FIND_INSERT) };
@@ -1060,6 +1197,9 @@ unsafe fn bind_actions(base: usize, st: &mut EngineState) {
         let Some(slot) = slot_for_hash(hash) else {
             continue;
         };
+        if !wheel_zoom && matches!(slot, SLOT_ZOOM_IN | SLOT_ZOOM_OUT) {
+            continue;
+        }
         let cur_set = unsafe { ((m + 0x10) as *const u64).read_unaligned() };
         if !ptr_ok(cur_set) {
             continue;
@@ -1214,8 +1354,7 @@ unsafe fn bind_actions(base: usize, st: &mut EngineState) {
         }
     }
 
-    // 2. Create mappings once for PC-only controls (`INPUT_NEXT_WEAPON` / `INPUT_PREV_WEAPON`)
-    //    anchored to `INPUT_JUMP`'s context.
+    // 2. Use INPUT_JUMP's owner to construct missing PC mappings once.
     if st.created.len() < CREATED_TARGETS.len()
         && let Some(jump_ctl) = st.jump_ctl
     {
@@ -1239,6 +1378,9 @@ unsafe fn bind_actions(base: usize, st: &mut EngineState) {
             let ctor: extern "win64" fn(usize, usize, *const u8) -> usize =
                 unsafe { std::mem::transmute(base + MAPPING_CTOR) };
             for &(hash, slot, label) in &CREATED_TARGETS {
+                if !wheel_zoom && matches!(slot, SLOT_ZOOM_IN | SLOT_ZOOM_OUT) {
+                    continue;
+                }
                 if st.created.iter().any(|c| c.hash == hash) {
                     continue;
                 }
@@ -1292,9 +1434,8 @@ unsafe fn bind_actions(base: usize, st: &mut EngineState) {
     }
 }
 
-/// Keeps created PC-only mappings (`INPUT_NEXT_WEAPON` / `INPUT_PREV_WEAPON`) active
-/// whenever `INPUT_JUMP` is active, and listed under their button source while active.
-unsafe fn sync_created_mappings(base: usize, st: &EngineState) {
+/// Cycling follows INPUT_JUMP. Zoom has its own camera gate since jumping can be disabled.
+unsafe fn sync_created_mappings(base: usize, st: &EngineState, wheel_zoom: bool) {
     if st.created.is_empty() {
         return;
     }
@@ -1372,11 +1513,12 @@ unsafe fn sync_created_mappings(base: usize, st: &EngineState) {
             continue;
         }
         let active = unsafe { ((cm.mapping + 0x41) as *const u8).read() } == 1;
-        if active != jump_active {
-            set_active(cm.mapping as usize, u8::from(jump_active));
-            tracing::trace!(action = cm.label, active = jump_active, "native actions: synced created mapping");
+        let wanted = if matches!(cm.slot, SLOT_ZOOM_IN | SLOT_ZOOM_OUT) { wheel_zoom } else { jump_active };
+        if active != wanted {
+            set_active(cm.mapping as usize, u8::from(wanted));
+            tracing::trace!(action = cm.label, active = wanted, "native actions: synced created mapping");
         }
-        if jump_active {
+        if wanted {
             let src = button_src(cm.slot);
             if let Some(val) = unsafe { record_value(find_insert, base, src) }
                 && unsafe { !list_has(val, cm.mapping) }
@@ -1416,7 +1558,7 @@ fn vk_down(vk: u8) -> bool {
     }
 }
 
-unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings) {
+unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings, scene: Option<WheelScene>) {
     let in_world = cfg.enabled
         && our_window_in_front()
         && !mnk::menu_open()
@@ -1425,10 +1567,23 @@ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings) {
     let radial = in_world && crate::mouselook::radial_wheel_active();
     let cinematic = in_world && crate::vehicle::is_cinematic_camera_active();
 
-    let wheel_dir = if in_world && cfg.wheel_weapon_switch && !unlocked {
-        wheel_pulse().poll(now_ms())
+    let slot = if !in_world || unlocked || larp_gpu::pipeline::holding_input() {
+        clear_wheel();
+        None
+    } else if let Some(scene) = scene {
+        let target = wheel_target(cfg, scene, radial, crate::mouselook::view_zoomed());
+        let mut pulse = wheel_pulse();
+        let previous = pulse.active;
+        let slot = pulse.route(target, now_ms());
+        if pulse.active.is_some() && pulse.active != previous {
+            static LOGGED: AtomicU32 = AtomicU32::new(0);
+            if LOGGED.fetch_add(1, Ordering::Relaxed) < 32 {
+                tracing::info!(?target, "native actions: wheel");
+            }
+        }
+        slot
     } else {
-        wheel_pulse().clear();
+        // Input arriving after the context snapshot belongs to the next tick.
         None
     };
 
@@ -1439,17 +1594,15 @@ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings) {
         && !mnk::force_on_foot_mode()
         && crate::vehicle::keyboard_driving();
 
-    let desired: [bool; SLOT_COUNT] = [
-        wheel_dir == Some(WheelDir::Down) && !radial, // SLOT_WHEEL_NEXT_FOOT
-        wheel_dir == Some(WheelDir::Up) && !radial,   // SLOT_WHEEL_PREV_FOOT
-        wheel_dir == Some(WheelDir::Down) && radial,  // SLOT_WHEEL_NEXT_HUD
-        wheel_dir == Some(WheelDir::Up) && radial,    // SLOT_WHEEL_PREV_HUD
-        in_world && vk_down(cfg.headlights),          // SLOT_HEADLIGHTS
-        in_world && vk_down(cfg.quick_throw),         // SLOT_QUICK_THROW
-        in_world && vk_down(cfg.switch_shoulder),     // SLOT_SWITCH_SHOULDER
-        in_world && vk_down(cfg.dive),                // SLOT_DIVE
-        vehicle_aim_allowed && vk_down(cfg.vehicle_aim), // SLOT_VEHICLE_AIM
-    ];
+    let mut desired = [false; SLOT_COUNT];
+    if let Some(slot) = slot {
+        desired[slot] = true;
+    }
+    desired[SLOT_HEADLIGHTS] = in_world && vk_down(cfg.headlights);
+    desired[SLOT_QUICK_THROW] = in_world && vk_down(cfg.quick_throw);
+    desired[SLOT_SWITCH_SHOULDER] = in_world && vk_down(cfg.switch_shoulder);
+    desired[SLOT_DIVE] = in_world && vk_down(cfg.dive);
+    desired[SLOT_VEHICLE_AIM] = vehicle_aim_allowed && vk_down(cfg.vehicle_aim);
 
     // SAFETY: verified `KBM_SET_SOURCE` prologue and `KBM_DEVICE` address.
     let set: extern "win64" fn(usize, *mut f32, u32, *const u32, f32) =
@@ -1506,6 +1659,88 @@ mod tests {
         assert!(MINIGAME_RIGHT_STICK_HASHES.contains(&0xbba2_a415)); // van slim jim break-in, Y
         // Case-insensitive parity.
         assert_eq!(joaat("input_next_weapon"), joaat("INPUT_NEXT_WEAPON"));
+    }
+
+    #[test]
+    fn wheel_chooses_one_destination_and_respects_independent_settings() {
+        use WheelScene::{Blocked, Phone, World};
+        let mut cfg = mnk::NativeActionSettings::default();
+        assert_eq!(wheel_target(cfg, World, false, false), Some(WheelTarget::Cycle));
+        assert_eq!(wheel_target(cfg, World, false, true), Some(WheelTarget::Zoom));
+        assert_eq!(wheel_target(cfg, Phone, false, true), Some(WheelTarget::Phone));
+        assert_eq!(wheel_target(cfg, World, true, true), Some(WheelTarget::Radial));
+        assert_eq!(wheel_target(cfg, Blocked, true, true), None);
+        cfg.wheel_weapon_switch = false;
+        assert_eq!(wheel_target(cfg, World, true, true), None);
+        assert_eq!(wheel_target(cfg, World, false, false), None);
+        assert_eq!(wheel_target(cfg, World, false, true), Some(WheelTarget::Zoom));
+        assert_eq!(wheel_target(cfg, Phone, false, false), Some(WheelTarget::Phone));
+        cfg.wheel_zoom = false;
+        assert_eq!(wheel_target(cfg, World, false, true), None);
+        cfg.enabled = false;
+        assert_eq!(wheel_target(cfg, Phone, false, false), None);
+    }
+
+    #[test]
+    fn phone_context_and_dpad_pulses_exclude_native_wheel_actions() {
+        for phone in [0x908c_e3b8, 0xeac5_f72d, 0x8887_6a14, 0x3086_6295, 0x7f93_b6f9] {
+            assert_eq!(wheel_scene([0, phone].into_iter()), WheelScene::Phone);
+            assert_eq!(wheel_scene([phone, 0x4ee8_38ec].into_iter()), WheelScene::Blocked);
+            assert_eq!(wheel_scene([joaat("PhotoMode"), phone].into_iter()), WheelScene::Blocked);
+        }
+        assert_eq!(wheel_scene([0, 1].into_iter()), WheelScene::World);
+        let mut p = WheelPulse::default();
+        let phone = Some(WheelTarget::Phone);
+        p.receive(60);
+        assert_eq!(p.route(phone, 0), None);
+        assert_eq!(p.phone_up(0), None);
+        p.receive(60);
+        assert_eq!(p.route(phone, 5), None);
+        assert_eq!(p.phone_up(104), Some(true));
+        assert_eq!(p.phone_up(105), None);
+        p.receive(-240);
+        assert_eq!(p.route(phone, 165), None);
+        assert_eq!(p.phone_up(165), Some(false));
+        assert_eq!(p.route(Some(WheelTarget::Cycle), 166), None);
+        assert_eq!(p.phone_up(166), None);
+        assert!(!p.pending());
+    }
+
+    #[test]
+    fn zoom_uses_directional_sources_and_discards_backlog_when_leaving() {
+        assert_eq!(slot_for_hash(0xa5bd_cd3c), Some(SLOT_ZOOM_IN));
+        assert_eq!(slot_for_hash(0x4305_93aa), Some(SLOT_ZOOM_OUT));
+        assert_eq!(slot_for_hash(0x6be9_c207), Some(SLOT_ZOOM_IN));
+        assert_eq!(slot_for_hash(0x8a7b_8833), Some(SLOT_ZOOM_OUT));
+        for (delta, slot) in [(120, SLOT_ZOOM_IN), (-120, SLOT_ZOOM_OUT)] {
+            let mut p = WheelPulse::default();
+            p.receive(delta * 3);
+            assert_eq!(p.route(Some(WheelTarget::Zoom), 0), Some(slot));
+            assert_eq!(p.phone_up(0), None);
+            assert_eq!(p.route(Some(WheelTarget::Cycle), 120), None);
+            assert!(!p.pending());
+            p.receive(120);
+            assert_eq!(p.route(Some(WheelTarget::Cycle), 180), Some(SLOT_WHEEL_PREV_FOOT));
+            assert_eq!(p.route(None, 190), None);
+            assert!(!p.pending());
+            p.receive(-120);
+            assert_eq!(p.route(Some(WheelTarget::Radial), 200), Some(SLOT_WHEEL_NEXT_HUD));
+        }
+    }
+
+    #[test]
+    fn fractional_scroll_does_not_cross_scenes_or_swallow_a_new_notch() {
+        let mut p = WheelPulse::default();
+        p.receive(80);
+        assert_eq!(p.route(Some(WheelTarget::Phone), 0), None);
+        assert!(!p.pending());
+        p.receive(40);
+        assert_eq!(p.route(Some(WheelTarget::Cycle), 500), None);
+        p.receive(120);
+        assert_eq!(p.route(Some(WheelTarget::Zoom), 600), Some(SLOT_ZOOM_IN));
+        p.receive(-120);
+        assert_eq!(p.route(Some(WheelTarget::Phone), 610), None);
+        assert_eq!(p.phone_up(610), Some(false));
     }
 
     #[test]
