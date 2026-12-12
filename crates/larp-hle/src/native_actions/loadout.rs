@@ -105,15 +105,19 @@ fn carried(manager: u64) -> Option<[Guid; 6]> {
 
 // Keep the order stable as items move between the right hand and other slots.
 fn category(hash: u32, slots: u8, live: u8, firearm: bool, has_ammo: bool) -> Option<u8> {
-    if live == 0 || hash == 0 || hash == UNARMED || TOOLS.contains(&hash) {
+    if live == 0 || hash == UNARMED || TOOLS.contains(&hash) {
         return None;
     }
-    // The slot tables describe possible placements. A carried long gun can list
-    // just its sling. Keep its position when it moves from the back to the hand.
+    // An actual back slot matched by inventory GUID takes priority over the
+    // optional configuration and type flags, which can both be missing.
+    if live & BACK != 0 {
+        return Some(2);
+    }
+    if hash == 0 {
+        return None;
+    }
     if slots & RIGHT == 0 {
-        let on_back = live & BACK != 0;
-        let held = live & RIGHT != 0 && (slots & BACK != 0 || slots == 0);
-        if firearm && (on_back || held) {
+        if live & RIGHT != 0 && (slots & BACK != 0 || (slots == 0 && firearm)) {
             return Some(2);
         }
         return None;
@@ -155,11 +159,27 @@ fn slot_mask(config: u64) -> Option<u8> {
     Some(mask)
 }
 
-fn classify(item: u64, live: u8) -> Option<(u8, u32)> {
+fn item_info(item: u64) -> Option<(u64, u64, u64, u32)> {
     let part = pointer(item + 0x78)?;
     let def = pointer(part + 0x28)?;
     let info = pointer(def + 0x10)?;
-    let hash = number(info + 0x20)?;
+    Some((part, def, info, number(info + 0x20)?))
+}
+
+fn classify(item: u64, live: u8) -> Option<(u8, u32)> {
+    let details = item_info(item);
+    if live & BACK != 0 {
+        let hash = details.map_or(0, |(_, _, _, hash)| hash);
+        let class = category(hash, 0, live, false, false);
+        if class.is_none() {
+            tracing::info!(
+                hash,
+                "native actions: skipping tool or unarmed in back slot"
+            );
+        }
+        return Some((class?, hash));
+    }
+    let (part, def, info, hash) = details?;
     let mask = pointer(part + 0x30)
         .and_then(slot_mask)
         .filter(|&m| m != 0)
@@ -176,6 +196,29 @@ fn classify(item: u64, live: u8) -> Option<(u8, u32)> {
     Some((category(hash, mask, live, firearm, ammo)?, hash))
 }
 
+// Remember only the origin of the current hand, never add a cached item to the
+// ring. An item still has to match both a live slot and the current inventory.
+#[derive(Default)]
+struct BackSlots {
+    inventory: u64,
+    ids: [Guid; 3],
+}
+
+impl BackSlots {
+    fn update(&mut self, inventory: u64, carried: &[Guid; 6]) -> bool {
+        let hand = carried[0];
+        let from_back =
+            hand != Guid::default() && self.inventory == inventory && self.ids.contains(&hand);
+        self.inventory = inventory;
+        self.ids = [
+            carried[4],
+            carried[5],
+            if from_back { hand } else { Guid::default() },
+        ];
+        from_back
+    }
+}
+
 fn choices(inventory: u64, carried: &[Guid; 6]) -> Option<Vec<Guid>> {
     let tab = pointer(pointer(inventory + 0x18)? + 0x10)?;
     let groups = number(tab + 0x60)? as usize;
@@ -184,7 +227,22 @@ fn choices(inventory: u64, carried: &[Guid; 6]) -> Option<Vec<Guid>> {
     }
     let mut bytes = vec![0; groups * 0x190];
     copy(pointer(tab + 0x68)?, &mut bytes)?;
-    Some(ordered(&bytes, carried, classify))
+    static BACK_SLOTS: Mutex<BackSlots> = Mutex::new(BackSlots {
+        inventory: 0,
+        ids: [Guid([0, 0]); 3],
+    });
+    let from_back = BACK_SLOTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .update(inventory, carried);
+    Some(ordered(&bytes, carried, |item, live| {
+        let origin = if from_back && live & RIGHT != 0 {
+            BACK
+        } else {
+            live
+        };
+        classify(item, origin)
+    }))
 }
 
 fn ordered(
@@ -214,9 +272,15 @@ fn ordered(
                 continue;
             }
             matched |= live;
-            if let Some(key) = address(word(&entry[16..])).and_then(|addr| describe(addr, live)) {
+            let Some(addr) = address(word(&entry[16..])) else {
+                tracing::warn!(live, "native actions: invalid inventory item address");
+                continue;
+            };
+            if let Some((class, hash)) = describe(addr, live) {
                 included |= live;
-                items.push((key, id));
+                // Long items sort by GUID even when the metadata changes during a swap.
+                let order = if class == 2 { 0 } else { hash };
+                items.push(((class, order), id));
             }
         }
     }
@@ -400,7 +464,10 @@ mod tests {
                 assert_eq!(category(9, config, RIGHT, true, false), Some(2));
                 assert_eq!(category(9, config, 0, true, false), None);
             }
-            assert_eq!(category(9, back, back, false, false), None);
+            assert_eq!(category(9, back, back, false, false), Some(2));
+            assert_eq!(category(0, 0, back, false, false), Some(2));
+            assert_eq!(category(UNARMED, 0, back, false, false), None);
+            assert_eq!(category(0, 0, RIGHT, false, false), None);
         }
         let items = [EMPTY, A, B, C];
         let drawing = next(&items, 1, A, None, Down, 0);
@@ -411,6 +478,20 @@ mod tests {
             next(&items, 1, EMPTY, drawing, Down, SETTLE_MS).unwrap().to,
             A
         );
+    }
+
+    #[test]
+    fn only_track_back_items_still_in_the_same_players_hand() {
+        let mut origin = BackSlots::default();
+        let stowed = [EMPTY, EMPTY, A, B, C, EMPTY];
+        let drawn = [C, EMPTY, A, B, EMPTY, EMPTY];
+        assert!(!origin.update(1, &stowed));
+        assert!(origin.update(1, &drawn));
+        assert!(origin.update(1, &drawn));
+        assert!(!origin.update(2, &drawn));
+        assert!(!origin.update(2, &stowed));
+        assert!(!origin.update(2, &[EMPTY; 6]));
+        assert!(!origin.update(2, &drawn));
     }
 
     fn inventory_group(ids: &[Guid]) -> [u8; 0x190] {
