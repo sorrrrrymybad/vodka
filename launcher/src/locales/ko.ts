@@ -510,7 +510,7 @@ export default {
   "Long shadows.": "해 질 녘·일출 시 길게 드리우는 그림자 사용 여부입니다.",
   "Longest blur, the limit of the motion blur's length (the title's default is 16).": "모션 블러의 최대 번짐 길이 제한입니다 (게임 기본값 16).",
   "Look Behind": "뒤돌아보기",
-  "Look behind on foot and in vehicles (C or Middle Click).": "도보 및 차량 탑승 시 뒤를 돌아봅니다 (C 또는 휠클릭).",
+  "Look behind on foot and in vehicles.": "도보 및 차량 탑승 시 뒤를 돌아봅니다.",
   "Looking for LarpCity saves…": "LarpCity 세이브 찾는 중…",
   "Low": "낮음",
   "Lower this if you run out of video memory.": "비디오 메모리가 부족하면 이 값을 낮추세요.",

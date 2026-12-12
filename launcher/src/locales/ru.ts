@@ -528,7 +528,7 @@ export default {
   "Long shadows.": "Длинные тени.",
   "Longest blur, the limit of the motion blur's length (the title's default is 16).": "Максимальная длина размытия в движении. Значение игры по умолчанию — 16.",
   "Look Behind": "Посмотреть назад",
-  "Look behind on foot and in vehicles (C or Middle Click).": "Взгляд назад пешком и в транспорте (C или средняя кнопка мыши).",
+  "Look behind on foot and in vehicles.": "Взгляд назад пешком и в транспорте.",
   "Looking for LarpCity saves…": "Поиск сохранений LarpCity…",
   "Low": "Низкий",
   "Lower this if you run out of video memory.": "Уменьшите значение, если не хватает видеопамяти.",

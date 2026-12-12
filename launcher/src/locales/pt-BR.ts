@@ -403,7 +403,7 @@ export default {
   "Locate vodka.exe": "Localizar vodka.exe",
   "Long shadows": "Sombras longas",
   "Look Behind": "Olhar para trás",
-  "Look behind on foot and in vehicles (C or Middle Click).": "Olhar para trás a pé e em veículos (C ou botão do meio do mouse).",
+  "Look behind on foot and in vehicles.": "Olhar para trás a pé e em veículos.",
   "Looking for LarpCity saves…": "Procurando saves do LarpCity…",
   "Low": "Baixo",
   "Lower this if you run out of video memory.": "Reduza este valor se faltar memória de vídeo.",

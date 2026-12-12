@@ -501,7 +501,7 @@ export default {
   "Long shadows.": "启用拉长的阴影。",
   "Longest blur, the limit of the motion blur's length (the title's default is 16).": "限制模糊轨迹的最大长度，游戏默认值为 16。",
   "Look Behind": "向后看",
-  "Look behind on foot and in vehicles (C or Middle Click).": "步行或驾驶载具时向后看（C 或鼠标中键）。",
+  "Look behind on foot and in vehicles.": "步行或驾驶载具时向后看。",
   "Looking for LarpCity saves…": "正在查找 LarpCity 存档…",
   "Low": "低",
   "Lower this if you run out of video memory.": "显存不足时，请调低此项。",

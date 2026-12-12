@@ -529,7 +529,7 @@ export default {
   "Long shadows.": "Ombres longues.",
   "Longest blur, the limit of the motion blur's length (the title's default is 16).": "Flou le plus long, la limite de longueur du flou de mouvement (défaut du jeu : 16).",
   "Look Behind": "Regarder derrière",
-  "Look behind on foot and in vehicles (C or Middle Click).": "Regarder derrière à pied et en véhicule (C ou clic molette).",
+  "Look behind on foot and in vehicles.": "Regarder derrière à pied et en véhicule.",
   "Looking for LarpCity saves…": "Recherche des sauvegardes LarpCity…",
   "Low": "Bas",
   "Lower this if you run out of video memory.": "Réduisez cette valeur si vous manquez de mémoire vidéo.",

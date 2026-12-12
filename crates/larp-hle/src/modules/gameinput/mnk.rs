@@ -25,7 +25,7 @@ use super::{
     A, B, DOWN, KeyState, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PadState, RIGHT, RIGHT_SHOULDER, RIGHT_STICK, UP,
     VIEW, X, Y,
 };
-use crate::native_actions::StickContext;
+use crate::native_actions::{PhoneDirection, StickContext};
 use crate::vehicle::{AutoCenterMode, Seat};
 
 /// The settings menu (F10) takes the input: the mouse rests and the cursor
@@ -354,11 +354,11 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta { key: "LB", aliases: &[], label: "Weapon Wheel / Loadout (LB)", about: "Xbox Left Bumper.", default_text: "Tab" },
     ControlMeta { key: "RB", aliases: &[], label: "Cover / Car Fire (RB)", about: "Xbox Right Bumper.", default_text: "Q, Mouse5" },
     ControlMeta { key: "LS", aliases: &[], label: "Crouch / Horn (LS)", about: "Xbox Left Stick click (crouch on foot, horn in vehicles, gear in aircraft).", default_text: "Ctrl" },
-    ControlMeta { key: "RS", aliases: &[], label: "Look Behind (RS)", about: "Xbox Right Stick click.", default_text: "C, Mouse3" },
+    ControlMeta { key: "RS", aliases: &[], label: "Look Behind (RS)", about: "Xbox Right Stick click.", default_text: "C" },
     ControlMeta { key: "Focus", aliases: &[], label: "Focus / Special (LS+RS)", about: "1-button LS + RS press simultaneously.", default_text: "CapsLock, Mouse4" },
     ControlMeta { key: "Menu", aliases: &[], label: "Pause / Menu (Start)", about: "Open pause menu.", default_text: "Esc" },
     ControlMeta { key: "View", aliases: &[], label: "Camera / Map (View)", about: "Cycle camera distance or open map in aircraft.", default_text: "V" },
-    ControlMeta { key: "DpadUp", aliases: &[], label: "D-Pad Up (Phone)", about: "D-Pad Up / Cellphone.", default_text: "Up" },
+    ControlMeta { key: "DpadUp", aliases: &[], label: "D-Pad Up (Phone)", about: "D-Pad Up / Cellphone.", default_text: "Up, Mouse3" },
     ControlMeta { key: "DpadDown", aliases: &[], label: "D-Pad Down", about: "D-Pad Down / Quick Navigation.", default_text: "Down" },
     ControlMeta { key: "DpadLeft", aliases: &[], label: "D-Pad Left", about: "D-Pad Left / Vehicle Menu.", default_text: "Left" },
     ControlMeta { key: "DpadRight", aliases: &[], label: "D-Pad Right / Interact", about: "D-Pad Right / Context Interact / Partner Menu.", default_text: "E, Right" },
@@ -421,10 +421,10 @@ Y = F
 LB = Tab
 RB = Q, Mouse5
 LS = Ctrl
-RS = C, Mouse3
+RS = C
 Menu = Esc
 View = V
-DpadUp = Up
+DpadUp = Up, Mouse3
 DpadDown = Down
 DpadLeft = Left
 DpadRight = E, Right
@@ -663,6 +663,22 @@ fn parse(file: &str) -> Result<Bindings, String> {
 }
 
 fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
+    let mut b = parse_ini(file, live)?;
+    // Let the game distinguish tap from hold, exactly as it does for the Up arrow.
+    if legacy_middle_click(&b) {
+        b.buttons.retain(|&pair| pair != (4, RIGHT_STICK));
+        b.buttons.push((4, UP));
+    }
+    Ok(b)
+}
+
+// Only move the old default pair. Respect custom bindings and explicit unbinds.
+fn legacy_middle_click(b: &Bindings) -> bool {
+    let keys = |bit| b.buttons.iter().filter_map(move |&(vk, btn)| (btn == bit).then_some(vk));
+    keys(RIGHT_STICK).eq([b'C', 4]) && keys(UP).eq([0x26])
+}
+
+fn parse_ini(file: &str, live: bool) -> Result<Bindings, String> {
     let mut recognized = 0usize;
     let mut b = Bindings {
         enabled: true,
@@ -1092,10 +1108,21 @@ fn save_edit(edit: impl FnOnce(&str) -> Result<String, String>) -> Result<PathBu
 }
 
 fn mutate_key(key_name: &str, aliases: &[&str], value: &str) -> Result<PathBuf, String> {
-    save_edit(|text| {
-        parse_bindings(text, true)?;
-        Ok(upsert_ini_key(text, key_name, aliases, value))
-    })
+    save_edit(|text| edit_binding(text, key_name, aliases, value))
+}
+
+fn edit_binding(text: &str, key_name: &str, aliases: &[&str], value: &str) -> Result<String, String> {
+    let b = parse_ini(text, true)?;
+    let mut edited = upsert_ini_key(text, key_name, aliases, value);
+    // Changing either half in F10 must not silently revert the other half on reload.
+    if legacy_middle_click(&b) {
+        if key_name.eq_ignore_ascii_case("RS") {
+            edited = upsert_ini_key(&edited, "DpadUp", &[], "Up, Mouse3");
+        } else if key_name.eq_ignore_ascii_case("DpadUp") {
+            edited = upsert_ini_key(&edited, "RS", &[], "C");
+        }
+    }
+    Ok(edited)
 }
 
 pub fn enabled() -> bool {
@@ -1680,9 +1707,14 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         && b.native_actions.enabled
         && b.native_actions.wheel_phone_scroll
         && !larp_gpu::pipeline::holding_input()
-        && let Some(up) = crate::native_actions::phone_wheel_up()
+        && let Some(direction) = crate::native_actions::phone_wheel_direction()
     {
-        ui_pad.buttons |= if up { UP } else { DOWN };
+        ui_pad.buttons |= match direction {
+            PhoneDirection::Left => LEFT,
+            PhoneDirection::Right => RIGHT,
+            PhoneDirection::Up => UP,
+            PhoneDirection::Down => DOWN,
+        };
     }
 
     // Hold `RightStickMouse` (default Alt) under `NativeAim = 1` to temporarily
@@ -2237,11 +2269,46 @@ mod tests {
              Sprint = none\nSprintMode = tap\n\
              RT = Mouse1\nLT = Mouse2\n\
              A = Shift, Enter\nB = R, Backspace\nX = Space, X\nY = F\n\
-             LB = Tab\nRB = Q\nLS = Ctrl\nRS = C, Mouse3\n\
+             LB = Tab\nRB = Q\nLS = Ctrl\nRS = C\nDpadUp = Up, Mouse3\n\
              DpadDown = Down\nDpadRight = E, Right\n\
              Focus = CapsLock, Mouse4\n",
         )
         .expect("stock bindings parse")
+    }
+
+    #[test]
+    fn middle_click_matches_up_for_tap_hold_and_release() {
+        for ini in [DEFAULT_BINDINGS_INI, "RS = C, MMB\nDpadUp = Up\n"] {
+            let b = parse(ini).unwrap();
+            for seat in [Seat::None, Seat::Driver] {
+                let sample = |vk| eval_pad(
+                    &b, |key| key == vk, &[], seat, false, false,
+                    UiMode::None, PadState::default(), 0, [0.0; 2],
+                );
+                assert_eq!(sample(0x26).buttons, UP);
+                assert_eq!(sample(b'C').buttons, RIGHT_STICK);
+                for polls in [1, 150] {
+                    for _ in 0..polls {
+                        assert_eq!(sample(4).buttons, UP);
+                    }
+                    assert_eq!(sample(0).buttons, 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn editing_legacy_phone_or_look_behind_keeps_the_other_binding() {
+        let old = "RS = C, Mouse3\r\nDpadUp = Up\r\n# keep\r\n";
+        let rs = edit_binding(old, "RS", &[], "Z").unwrap();
+        assert_eq!(rs, "RS = Z\r\nDpadUp = Up, Mouse3\r\n# keep\r\n");
+        let phone = edit_binding(old, "DpadUp", &[], "T").unwrap();
+        assert_eq!(phone, "RS = C\r\nDpadUp = T\r\n# keep\r\n");
+        for custom in ["RS = C, Mouse3\nDpadUp = none", "RS = Mouse3\nDpadUp = Up"] {
+            let b = parse_bindings(custom, true).unwrap();
+            assert!(b.buttons.contains(&(4, RIGHT_STICK)));
+            assert!(!b.buttons.contains(&(4, UP)));
+        }
     }
 
     #[test]
@@ -2529,6 +2596,8 @@ mod tests {
         assert_eq!(keys_of(C::LeftTrigger), vec![2]);
         assert_eq!(keys_of(C::LeftStickUp), vec![b'W']);
         assert_eq!(keys_of(C::Right), vec![b'E', 39]);
+        assert_eq!(keys_of(C::Up), vec![0x26, 4]);
+        assert_eq!(keys_of(C::RightStick), vec![b'C']);
         assert!(keys_of(C::RightStickUp).is_empty());
 
         // Dedicated Sprint key in tap/holda mode also surfaces Shift on A prompts; click/hold (LS) does not.

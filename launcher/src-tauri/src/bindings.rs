@@ -109,10 +109,10 @@ impl Default for Bindings {
             ("LB", &["Tab"][..]),
             ("RB", &["Q", "Mouse5"][..]),
             ("LS", &["Ctrl"][..]),
-            ("RS", &["C", "Mouse3"][..]),
+            ("RS", &["C"][..]),
             ("Menu", &["Esc"][..]),
             ("View", &["V"][..]),
-            ("DpadUp", &["Up"][..]),
+            ("DpadUp", &["Up", "Mouse3"][..]),
             ("DpadDown", &["Down"][..]),
             ("DpadLeft", &["Left"][..]),
             ("DpadRight", &["E", "Right"][..]),
@@ -461,6 +461,12 @@ fn parse_with_extras(text: &str, mut keep: impl FnMut(&str)) -> Result<Bindings>
             }
         }
     }
+    // Keep the launcher's view of legacy defaults in sync with gameinput::mnk.
+    if b.keys["RS"] == ["C", "Mouse3"] && b.keys["DpadUp"] == ["Up"] {
+        for action in ["RS", "DpadUp"] {
+            b.keys.insert(action.to_owned(), defaults.keys[action].clone());
+        }
+    }
     // Backfill newly added native/vehicle/minigame action defaults when reading
     // an older bindings.ini that never specified them.
     for &action in BACKFILL_ACTIONS {
@@ -679,9 +685,22 @@ mod tests {
         assert!(text.contains("WheelWeaponSwitch = 1"));
         assert!(text.contains("Sprint = none"));
         assert!(text.contains("A = Shift, Enter"));
+        assert!(text.contains("RS = C\n"));
+        assert!(text.contains("DpadUp = Up, Mouse3\n"));
         assert!(text.contains("Enabled = 1"));
         let parsed = parse(&text).expect("default ini should parse cleanly");
         assert_eq!(parsed, def);
+    }
+
+    #[test]
+    fn migrate_only_stock_middle_click() {
+        let old = parse("RS = C, MMB\nDpadUp = Up\n").unwrap();
+        assert_eq!(old.keys["RS"], ["C"]);
+        assert_eq!(old.keys["DpadUp"], ["Up", "Mouse3"]);
+        assert_eq!(parse(&format_ini(&old)).unwrap(), old);
+        let custom = parse("RS = C, Mouse3\nDpadUp = T\n").unwrap();
+        assert_eq!(custom.keys["RS"], ["C", "Mouse3"]);
+        assert_eq!(custom.keys["DpadUp"], ["T"]);
     }
 
     #[test]

@@ -403,7 +403,7 @@ export default {
   "Locate vodka.exe": "vodka.exe dosyasını bul",
   "Long shadows": "Uzun gölgeler",
   "Look Behind": "Arkaya bak",
-  "Look behind on foot and in vehicles (C or Middle Click).": "Yayayken ve araçta arkaya bakmanızı sağlar (C veya orta tık).",
+  "Look behind on foot and in vehicles.": "Yayayken ve araçta arkaya bakmanızı sağlar.",
   "Looking for LarpCity saves…": "LarpCity kayıtları aranıyor…",
   "Low": "Düşük",
   "Lower this if you run out of video memory.": "Ekran kartı belleğiniz yetmiyorsa bu değeri düşürün.",

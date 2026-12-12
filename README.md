@@ -92,7 +92,11 @@ Turn on **Ultrawide** in the launcher's Graphics page (or set `LARP_ULTRAWIDE=1`
 
 VODKA ships with native 1:1 raw mouse aiming, context-aware per-seat driving/boat/aircraft controls, surgical native RAGE actions (`H` headlights, `G` quick throw/detonate, `X` swap camera shoulder, `Ctrl` underwater dive, `RMB` drive-by aim without braking, scroll-wheel weapon switching, 0 ms minigame right-stick detection), PC keyboard key-cap / PlayStation button prompts, and a live in-game **`F10 → Controls`** editor (ported from `CNF-Mouse-Keyboard`, `Night6767/NativeKeyboardandMouse`, `Darner`, and `larpcity/larp`, GPL-3.0-or-later).
 
-On game build 1.0.2.1 with `NativeActions = 1`, scroll up/down to navigate the in-game phone or zoom in/out in a scoped view or binoculars (`NativeAim = 1`). The weapon wheel keeps its existing controls. Both additions default to on, including with older `bindings.ini` files. Set `WheelPhoneScroll = 0` or `WheelZoom = 0` to disable either one. Leave `DpadUp` and `DpadDown` on the arrow keys to avoid global wheel input.
+Middle-click or press ↑ to open the phone. Holding either sends the same D-pad Up hold to the game. Press C to look behind. On the map, middle-click and drag keep their original functions.
+
+On game build 1.0.2.1 with `NativeActions = 1`, scroll down on the phone home screen to move right to the next app, or up to move left. The game handles row changes and stops at the last app. Inside apps, the wheel scrolls up and down. Leave `WheelUp` and `WheelDown` unbound from global D-pad buttons.
+
+In a scoped view or binoculars, scroll up/down to zoom in/out (`NativeAim = 1`). The weapon wheel keeps its existing controls. Phone navigation and zoom default to on, including with older `bindings.ini` files. Set `WheelPhoneScroll = 0` or `WheelZoom = 0` to disable either one.
 
 > **In-game preset:** Set the game's in-game controller scheme (**Pause → Settings → Controls**) to **`Classic`** (the game's stock default on fresh saves) so `Shift` = Sprint, `Ctrl` = Crouch, `Space` = Jump/Handbrake, `R` = Reload, `Q` = Cover, and PC key-cap prompts match out of the box.
 
