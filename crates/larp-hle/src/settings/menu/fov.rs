@@ -9,13 +9,21 @@ use windows_sys::Win32::UI::WindowsAndMessaging as wm;
 use super::{
     BACK, Band, CONFIRM, DOWN, LABEL_AT, LEFT, RIGHT, Row, State, Tone, UP, VALUE_AT, WHEN_AT,
 };
-use super::{change, mnk, overlay, pick, span, t};
+use super::{change, fill, mnk, overlay, pick, span, t};
 use crate::settings::{Opt, RUN_OUTPUT, ours};
 
 const START: u16 = VALUE_AT;
 const END: u16 = WHEN_AT - 3;
 fn reset_label() -> &'static str {
     t("control.fov.reset", "[Reset]")
+}
+
+/// The slider's value as upstream shows it (`Game default`, `90 deg`), in the menu's language.
+fn value_text(opt: &Opt, value: Option<usize>) -> String {
+    match value {
+        None => t("control.fov.default", "Game default").to_owned(),
+        Some(i) => fill(t("control.fov.degrees", "{value} deg"), &[("value", &opt.def.choices[i].text)]),
+    }
 }
 
 pub(super) fn row(opt: &Opt, selected: bool, edit: Option<usize>) -> Row {
@@ -35,7 +43,7 @@ pub(super) fn row(opt: &Opt, selected: bool, edit: Option<usize>) -> Row {
                 t("setting.first_person_fov.label", opt.def.label),
                 if selected { Tone::Heading } else { Tone::Text },
             ),
-            span(21, value.map_or_else(|| t("control.fov.default", "default").to_owned(), |i| opt.def.choices[i].text.to_owned()), Tone::Value),
+            span(21, value_text(opt, value), Tone::Value),
             span(
                 WHEN_AT,
                 reset_label(),
