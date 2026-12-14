@@ -36,4 +36,9 @@ jobs:
       - name: Install pnpm
         run: npm install --global pnpm@11.21.0
       - name: Check runtime and launcher
+        # Use the runner's full path. A short profile alias in the default
+        # Windows temp path fails the NGX test's exact location check.
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: .\scripts\check.ps1
