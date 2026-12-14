@@ -328,7 +328,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("setting.motion_blur_limit.label", "動態模糊上限"),
     ("setting.motion_blur_scale.about", "動態模糊的強度，是其長度的係數（遊戲預設值為 1）。"),
     ("setting.motion_blur_scale.label", "動態模糊強度"),
-    ("setting.neural_rendering.about", "實驗性。需要 RTX 50 和 DLSS、FSR 或 XeSS 超解析度。需要 NVIDIA 原版 dlss/nvngx_dlssnr.dll。會降低幀率並增加顯存佔用。"),
+    ("setting.neural_rendering.about", "預設關閉。需要原生 Windows 和超解析度。RTX 50 使用 NVIDIA NGX，RTX 20/30/40 使用 openNR。請在啟動器中下載。"),
     ("setting.neural_rendering.label", "DLSS 5 NR"),
     ("setting.neural_rendering_scale.about", "降低模型解析度可減少 GPU 負載和細節，不改變顯示解析度。"),
     ("setting.neural_rendering_scale.label", "DLSS 5 NR 解析度"),

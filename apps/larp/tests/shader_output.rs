@@ -81,7 +81,6 @@ fn incomplete_promoted_replacement_falls_back_to_translation() {
         let result = Command::new(env!("CARGO_BIN_EXE_vodka"))
             .env("LARP_SHADER_REPLACE", &dir)
             .env("LARP_LOG", "info")
-            // Match the plain key=value summary without ANSI field styling.
             .env("NO_COLOR", "1")
             .env_remove("LARP_LOG_FILE")
             .arg("translate")
