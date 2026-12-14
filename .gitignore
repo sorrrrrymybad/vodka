@@ -36,3 +36,9 @@ node_modules/
 
 # macOS Finder metadata
 .DS_Store
+
+# Private developer captures include game-derived data.
+*.vkr
+*.vkt
+*.vkt.*.partial
+/replay-output/

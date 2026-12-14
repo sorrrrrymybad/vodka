@@ -46,6 +46,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("choice.xess", "XeSS"),
     ("control.aimSensitivity.about", "1:1 原生滑鼠靈敏度（弧度/計數）。快捷鍵 [ / ] 可即時調整。"),
     ("control.aimSensitivity.label", "瞄準靈敏度"),
+    ("control.autoPadLayout.about", "步行時按手把配置調整鍵位。關閉後使用設定的按鍵對應。"),
+    ("control.autoPadLayout.label", "自動手把配置"),
     ("control.fov.default", "遊戲預設"),
     ("control.fov.degrees", "{value} 度"),
     ("control.fov.reset", "[重設]"),

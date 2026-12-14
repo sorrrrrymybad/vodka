@@ -243,7 +243,10 @@ mod tests {
             act_on(&mut s, RIGHT);
             assert_eq!(first_person_fov(), Some(92.0));
             act_on(&mut s, CONFIRM);
-            assert!(s.menu.note.as_deref().unwrap().contains("Could not save"));
+            assert_eq!(
+                s.menu.note.as_deref(),
+                Some(t("note.settingsSaveFailed", "Could not save settings.ini. Check file access and try again."))
+            );
             assert_eq!(s.opts[0].wanted, saved);
             assert_eq!(s.opts[0].running, saved);
             assert_eq!(first_person_fov(), Some(91.0));

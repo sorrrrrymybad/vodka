@@ -46,6 +46,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("choice.xess", "XeSS"),
     ("control.aimSensitivity.about", "1:1 原生鼠标灵敏度（弧度/计数）。快捷键 [ / ] 可实时调整。"),
     ("control.aimSensitivity.label", "瞄准灵敏度"),
+    ("control.autoPadLayout.about", "步行时按手柄布局调整键位。关闭后使用设置的按键映射。"),
+    ("control.autoPadLayout.label", "自动手柄布局"),
     ("control.fov.default", "游戏默认"),
     ("control.fov.degrees", "{value} 度"),
     ("control.fov.reset", "[重置]"),
