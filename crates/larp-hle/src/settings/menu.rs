@@ -1675,7 +1675,7 @@ mod tests {
 
     #[test]
     fn neural_rendering_round_trips_launcher_and_f10_choices() {
-        use crate::settings::options;
+        use crate::settings::{file, options};
         use larp_gpu::dlss::nr;
 
         let mut s = open_menu();
@@ -1690,7 +1690,7 @@ mod tests {
         for index in [on, scale] {
             let opt = &s.opts[index];
             assert!(on_page(&s, 0).contains(&index));
-            assert!(wrap(opt.def.about, (COLUMNS - 2) as usize).len() <= ABOUT_ROWS);
+            assert!(overlay::wrap(opt.def.about, TEXT_WIDTH).len() <= ABOUT_ROWS);
             assert!(opt.def.label.chars().count() < usize::from(VALUE_AT - LABEL_AT));
             assert_eq!(opt.when(false), When::Now);
             crate::settings::ours(opt.def.target, opt.written());
