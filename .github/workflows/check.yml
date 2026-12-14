@@ -42,3 +42,7 @@ jobs:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
         run: .\scripts\check.ps1
+      - name: Verify the Custom pack fingerprint and legacy sidecar repair
+        working-directory: launcher/src-tauri
+        run: |
+          cargo test --locked -- --ignored bundled_shader_fingerprint legacy_updater_repairs_the_release_pack_but_cannot_mask_damaged_dxil
