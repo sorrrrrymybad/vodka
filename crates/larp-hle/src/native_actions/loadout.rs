@@ -4,7 +4,7 @@
 //! and the instruction checks in larpcity/larp#4843. No inventory writes.
 //! Only read the inventory on a new notch, outside the control system lock.
 
-use super::WheelDir;
+use super::wheel::WheelDir;
 use larp_loader::callhook;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};

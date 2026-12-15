@@ -25,7 +25,7 @@ use super::{
     A, B, DOWN, KeyState, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PadState, RIGHT, RIGHT_SHOULDER, RIGHT_STICK, UP,
     VIEW, X, Y,
 };
-use crate::native_actions::{PadLayout, PhoneDirection, StickContext};
+use crate::native_actions::{PadLayout, StickContext};
 use crate::vehicle::{AutoCenterMode, Seat};
 
 /// The settings menu (F10) takes the input: the mouse rests and the cursor
@@ -349,8 +349,6 @@ impl Default for VehicleSettings {
 pub(crate) struct NativeActionSettings {
     pub enabled: bool,
     pub wheel_weapon_switch: bool,
-    pub wheel_zoom: bool,
-    pub wheel_phone_scroll: bool,
     // Per-poll pilot overrides. The saved wheel setting applies to both directions.
     pub reserve_wheel_up: bool,
     pub reserve_wheel_down: bool,
@@ -366,8 +364,6 @@ impl Default for NativeActionSettings {
         Self {
             enabled: true,
             wheel_weapon_switch: true,
-            wheel_zoom: true,
-            wheel_phone_scroll: true,
             reserve_wheel_up: false,
             reserve_wheel_down: false,
             headlights: b'H',
@@ -448,8 +444,6 @@ KeyboardDriving = 1
 VehicleAutoCenter = auto
 NativeActions = 1
 WheelWeaponSwitch = 1
-WheelZoom = 1
-WheelPhoneScroll = 1
 Headlights = H
 QuickThrow = G
 SwitchShoulder = X
@@ -832,28 +826,12 @@ fn parse(file: &str) -> Result<Bindings, String> {
 }
 
 fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
-    let mut b = parse_ini(file, live)?;
-    // Let the game distinguish tap from hold, exactly as it does for the Up arrow.
-    if legacy_middle_click(&b) {
-        b.buttons.retain(|&pair| pair != (4, RIGHT_STICK));
-        b.buttons.push((4, UP));
-    }
-    Ok(b)
-}
-
-// Only move the old default pair. Respect custom bindings and explicit unbinds.
-fn legacy_middle_click(b: &Bindings) -> bool {
-    let keys = |bit| b.buttons.iter().filter_map(move |&(vk, btn)| (btn == bit).then_some(vk));
-    keys(RIGHT_STICK).eq([b'C', 4]) && keys(UP).eq([0x26])
-}
-
-fn parse_ini(file: &str, live: bool) -> Result<Bindings, String> {
     let (b, has_actions) = decode_bindings(file)?;
     if live && !b.enabled {
         return Err("disabling keyboard input requires a restart".to_owned());
     }
     if has_actions || !b.enabled {
-        return Ok(b);
+        return Ok(phone::migrate_middle_click(b));
     }
     if live {
         return Err("no action assignments yet".to_owned());
@@ -964,14 +942,6 @@ fn decode_bindings(file: &str) -> Result<(Bindings, bool), String> {
         }
         if out.eq_ignore_ascii_case("WheelWeaponSwitch") || out.eq_ignore_ascii_case("wheel_weapon_switch") {
             b.native_actions.wheel_weapon_switch = flag(input).ok_or_else(err)?;
-            continue;
-        }
-        if out.eq_ignore_ascii_case("WheelZoom") || out.eq_ignore_ascii_case("wheel_zoom") {
-            b.native_actions.wheel_zoom = flag(input).ok_or_else(err)?;
-            continue;
-        }
-        if out.eq_ignore_ascii_case("WheelPhoneScroll") || out.eq_ignore_ascii_case("wheel_phone_scroll") {
-            b.native_actions.wheel_phone_scroll = flag(input).ok_or_else(err)?;
             continue;
         }
         let mut single = || {
@@ -1393,21 +1363,7 @@ fn save_edit(edit: impl FnOnce(&str) -> Result<String, String>) -> Result<PathBu
 }
 
 fn mutate_key(key_name: &str, aliases: &[&str], value: &str) -> Result<PathBuf, String> {
-    save_edit(|text| edit_binding(text, key_name, aliases, value))
-}
-
-fn edit_binding(text: &str, key_name: &str, aliases: &[&str], value: &str) -> Result<String, String> {
-    let b = parse_ini(text, true)?;
-    let mut edited = upsert_ini_key(text, key_name, aliases, value);
-    // Changing either half in F10 must not silently revert the other half on reload.
-    if legacy_middle_click(&b) {
-        if key_name.eq_ignore_ascii_case("RS") {
-            edited = upsert_ini_key(&edited, "DpadUp", &[], "Up, Mouse3");
-        } else if key_name.eq_ignore_ascii_case("DpadUp") {
-            edited = upsert_ini_key(&edited, "RS", &[], "C");
-        }
-    }
-    Ok(edited)
+    save_edit(|text| phone::edit_binding(text, key_name, aliases, value))
 }
 
 pub fn enabled() -> bool {
@@ -1946,22 +1902,6 @@ fn normalize_unit_circle(x: f32, y: f32) -> (f32, f32) {
     if len > 1.0 { (x / len, y / len) } else { (x, y) }
 }
 
-/// Return the extra pad button and lean axis for the driving modifiers.
-fn driving_modifiers(b: &Bindings, keys: &[KeyState], phone: bool, reserved: impl Fn(u8) -> bool) -> (u32, f32) {
-    let lean_held = |generic, left, right| {
-        !reserved(generic) && [left, right].into_iter().any(|vk| !reserved(vk) && key_held(keys, vk))
-    };
-    let shift = lean_held(0x10, 0xA0, 0xA1);
-    // Driving normally reserves Shift for leaning. Only restore the user's A
-    // binding on the phone, and respect left/right-specific bindings.
-    let confirm = phone && shift && b.buttons.iter().any(|&(vk, bit)| {
-        bit == A && matches!(vk, 0x10 | 0xA0 | 0xA1) && !reserved(vk) && key_held(keys, vk)
-    });
-    let forward = u8::from(shift && !confirm) as f32;
-    let back = u8::from(lean_held(0x11, 0xA2, 0xA3)) as f32;
-    (if confirm { A } else { 0 }, forward - back)
-}
-
 const LT: u32 = 1 << 14;
 const RT: u32 = 1 << 15;
 
@@ -2194,9 +2134,19 @@ fn eval_pad(
             left_trigger = lt;
             right_trigger = rt;
         }
-        let phone = !radial_wheel && !quick_nav_held && crate::native_actions::driving_phone_active();
-        let (confirm, lean) = driving_modifiers(b, keys, phone, driving_key);
+        // A side-specific horn or handbrake consumes just that side. A
+        // generic Shift/Ctrl binding consumes both physical keys.
+        let lean_held = |generic, left, right| {
+            !driving_key(generic)
+                && [left, right].into_iter().any(|vk| !driving_key(vk) && key_held(keys, vk))
+        };
+        let lean_fwd = u8::from(lean_held(0x10, 0xA0, 0xA1)) as f32;
+        // VODKA custom: on the phone Shift confirms instead of leaning (mnk/phone.rs).
+        let phone_open = !radial_wheel && !quick_nav_held && crate::native_actions::driving_phone_active();
+        let (confirm, lean_fwd) = phone::driving_confirm(b, keys, phone_open, driving_key, lean_fwd);
         buttons |= confirm;
+        let lean_back = u8::from(lean_held(0x11, 0xA2, 0xA3)) as f32;
+        let lean = lean_fwd - lean_back;
         // In Cinematic / scripted vehicle cameras, let W/S also drive left_y when
         // Shift/Ctrl are not held so scripted vehicle minigames keep W/S on Left Stick.
         left_y = if cinematic && lean == 0.0 {
@@ -2274,6 +2224,7 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<Sample> {
         *wheel() = Wheel::default();
         crate::native_actions::clear_wheel();
         forget_buttons();
+        phone::forget();
         return Some(Sample { pad: PadState::default(), retain_taps: false });
     }
     if m.window != hwnd as usize {
@@ -2309,7 +2260,11 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<Sample> {
     SWALLOWED.fetch_and(physical, Relaxed);
     let swallowed = ignored_buttons() & physical;
     let mouse_buttons = physical | LATCHED.take(PAD_PRESS, super::now());
-    let mut ui_pad = super::menumouse::pad(ui, physical);
+    let ui_pad = super::menumouse::pad(ui, physical);
+    // VODKA custom: left/right click and the wheel on the phone (mnk/phone.rs).
+    let (phone_held, phone_buttons) = phone::clicks(b, ui, mouse_buttons);
+    let swallowed = swallowed | phone_held;
+    let ui_pad = phone::pad(b, ui, ui_pad, phone_buttons);
     let now = Instant::now();
     static START: OnceLock<Instant> = OnceLock::new();
     let ms = now.duration_since(*START.get_or_init(|| now)).as_millis() as u64;
@@ -2321,25 +2276,10 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<Sample> {
         _ => key_held(keys, vk),
     };
 
-    let unlocked = USER_UNLOCKED.load(Relaxed);
-    if ui == UiMode::None
-        && !unlocked
-        && b.native_actions.enabled
-        && b.native_actions.wheel_phone_scroll
-        && !larp_gpu::pipeline::holding_input()
-        && let Some(direction) = crate::native_actions::phone_wheel_direction()
-    {
-        ui_pad.buttons |= match direction {
-            PhoneDirection::Left => LEFT,
-            PhoneDirection::Right => RIGHT,
-            PhoneDirection::Up => UP,
-            PhoneDirection::Down => DOWN,
-        };
-    }
-
     // Hold `RightStickMouse` (default Alt) under `NativeAim = 1` to temporarily
     // pause 1:1 camera look and steer the 360-degree Right Stick with the mouse
     // (carjacking, lockpicking, fishing; ignores Alt+Enter / Alt+Tab).
+    let unlocked = USER_UNLOCKED.load(Relaxed);
     let rs_mouse_held = ui == UiMode::None && manual_stick_held(b, unlocked, held);
 
     // The title's look takes the mouse 1:1 in the world; on its menus (or when
@@ -2602,7 +2542,7 @@ static FOCUS_CLICK: AtomicU32 = AtomicU32::new(0);
 
 /// The mouse buttons the bindings ignore now, a bit per virtual key.
 fn ignored_buttons() -> u32 {
-    SWALLOWED.load(Relaxed) | ACTIVATING.load(Acquire) | FOCUS_CLICK.load(Relaxed)
+    SWALLOWED.load(Relaxed) | ACTIVATING.load(Acquire) | FOCUS_CLICK.load(Relaxed) | phone::held()
 }
 
 /// Whether this message belongs to a click that only brought the window to
@@ -3015,46 +2955,11 @@ mod tests {
              Sprint = none\nSprintMode = tap\n\
              RT = Mouse1\nLT = Mouse2\n\
              A = Shift, Enter\nB = R, Backspace\nX = Space, X\nY = F\n\
-             LB = Tab\nRB = Q\nLS = Ctrl\nRS = C\nDpadUp = Up, Mouse3\n\
+             LB = Tab\nRB = Q\nLS = Ctrl\nRS = C, Mouse3\n\
              DpadDown = Down\nDpadRight = E, Right\n\
              Focus = CapsLock, Mouse4\n",
         )
         .expect("stock bindings parse")
-    }
-
-    #[test]
-    fn middle_click_matches_up_for_tap_hold_and_release() {
-        for ini in [DEFAULT_BINDINGS_INI, "RS = C, MMB\nDpadUp = Up\n"] {
-            let b = parse(ini).unwrap();
-            for seat in [Seat::None, Seat::Driver] {
-                let sample = |vk| eval_pad(
-                    &b, |key| key == vk, &[], seat, false, false,
-                    UiMode::None, PadState::default(), 0, [0.0; 2], GameplayControls::default(),
-                );
-                assert_eq!(sample(0x26).buttons, UP);
-                assert_eq!(sample(b'C').buttons, RIGHT_STICK);
-                for polls in [1, 150] {
-                    for _ in 0..polls {
-                        assert_eq!(sample(4).buttons, UP);
-                    }
-                    assert_eq!(sample(0).buttons, 0);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn editing_legacy_phone_or_look_behind_keeps_the_other_binding() {
-        let old = "RS = C, Mouse3\r\nDpadUp = Up\r\n# keep\r\n";
-        let rs = edit_binding(old, "RS", &[], "Z").unwrap();
-        assert_eq!(rs, "RS = Z\r\nDpadUp = Up, Mouse3\r\n# keep\r\n");
-        let phone = edit_binding(old, "DpadUp", &[], "T").unwrap();
-        assert_eq!(phone, "RS = C\r\nDpadUp = T\r\n# keep\r\n");
-        for custom in ["RS = C, Mouse3\nDpadUp = none", "RS = Mouse3\nDpadUp = Up"] {
-            let b = parse_bindings(custom, true).unwrap();
-            assert!(b.buttons.contains(&(4, RIGHT_STICK)));
-            assert!(!b.buttons.contains(&(4, UP)));
-        }
     }
 
     #[test]
@@ -3849,23 +3754,6 @@ mod tests {
     }
 
     #[test]
-    fn phone_restores_shift_confirm_without_leaning_while_driving() {
-        let b = stock_bindings();
-        for shift in [0xA0, 0xA1] {
-            let keys = [ks(b'W'), ks(shift)];
-            assert_eq!(driving_modifiers(&b, &keys, false, |_| false), (0, 1.0));
-            assert_eq!(driving_modifiers(&b, &keys, true, |_| false), (A, 0.0));
-            assert_eq!(driving_modifiers(&b, &[], true, |_| false), (0, 0.0));
-        }
-        let custom = parse("A = RShift, Enter\nWheelPhoneScroll = 0\n").unwrap();
-        assert_eq!(driving_modifiers(&custom, &[ks(0xA0)], true, |_| false), (0, 1.0));
-        assert_eq!(driving_modifiers(&custom, &[ks(0xA1)], true, |_| false), (A, 0.0));
-        assert_eq!(driving_modifiers(&custom, &[ks(0xA2)], true, |_| false), (0, -1.0));
-        let enter = parse("A = Enter\n").unwrap();
-        assert_eq!(driving_modifiers(&enter, &[ks(0xA0)], true, |_| false), (0, 1.0));
-    }
-
-    #[test]
     fn driving_separates_horn_and_lean_and_keeps_non_modifier_ls() {
         let press = |b: &Bindings, vk| {
             let keys = [ks(vk)];
@@ -4303,8 +4191,6 @@ mod tests {
         assert_eq!(keys_of(C::LeftTrigger), vec![2]);
         assert_eq!(keys_of(C::LeftStickUp), vec![b'W']);
         assert_eq!(keys_of(C::Right), vec![b'E', 39]);
-        assert_eq!(keys_of(C::Up), vec![0x26, 4]);
-        assert_eq!(keys_of(C::RightStick), vec![b'C']);
         assert!(keys_of(C::RightStickUp).is_empty());
 
         // Dedicated Sprint key in tap/holda mode also surfaces Shift on A prompts; click/hold (LS) does not.
@@ -4422,16 +4308,6 @@ mod tests {
     }
 
     #[test]
-    fn wheel_features_default_on_for_old_bindings_and_toggle_independently() {
-        let old = parse("WheelWeaponSwitch = 0\n").unwrap().native_actions;
-        assert!(!old.wheel_weapon_switch && old.wheel_zoom && old.wheel_phone_scroll);
-        let zoom = parse("wheel_phone_scroll = 0\nWheelZoom = 1\n").unwrap().native_actions;
-        assert!(zoom.wheel_weapon_switch && zoom.wheel_zoom && !zoom.wheel_phone_scroll);
-        let phone = parse("WheelPhoneScroll = 1\nwheel_zoom = 0\n").unwrap().native_actions;
-        assert!(!phone.wheel_zoom && phone.wheel_phone_scroll);
-    }
-
-    #[test]
     fn switch_shoulder_suppresses_x_only_while_aiming_on_foot_and_native_actions_parse() {
         let b = parse(DEFAULT_BINDINGS_INI).expect("default bindings parse");
         assert!(b.native_actions.enabled);
@@ -4520,3 +4396,6 @@ mod tests {
             .unwrap_or_default()
     }
 }
+
+// VODKA custom: the phone with mouse and keyboard.
+mod phone;

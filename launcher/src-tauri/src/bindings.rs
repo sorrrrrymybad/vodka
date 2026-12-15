@@ -753,22 +753,9 @@ mod tests {
         assert!(text.contains("WheelWeaponSwitch = 1"));
         assert!(text.contains("Sprint = none"));
         assert!(text.contains("A = Shift, Enter"));
-        assert!(text.contains("RS = C\n"));
-        assert!(text.contains("DpadUp = Up, Mouse3\n"));
         assert!(text.contains("Enabled = 1"));
         let parsed = parse(&text).expect("default ini should parse cleanly");
         assert_eq!(parsed, def);
-    }
-
-    #[test]
-    fn migrate_only_stock_middle_click() {
-        let old = parse("RS = C, MMB\nDpadUp = Up\n").unwrap();
-        assert_eq!(old.keys["RS"], ["C"]);
-        assert_eq!(old.keys["DpadUp"], ["Up", "Mouse3"]);
-        assert_eq!(parse(&format_ini(&old)).unwrap(), old);
-        let custom = parse("RS = C, Mouse3\nDpadUp = T\n").unwrap();
-        assert_eq!(custom.keys["RS"], ["C", "Mouse3"]);
-        assert_eq!(custom.keys["DpadUp"], ["T"]);
     }
 
     #[test]
@@ -1017,3 +1004,7 @@ mod tests {
         assert!(parse("Headlights = H\nHeadlights = none\n").unwrap().keys["Headlights"].is_empty());
     }
 }
+
+// VODKA custom: tests of the custom branch's bindings changes.
+#[cfg(test)]
+mod vodka_tests;

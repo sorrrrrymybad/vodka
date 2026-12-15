@@ -121,11 +121,11 @@ VODKA ships with native 1:1 raw mouse aiming, context-aware per-seat driving/boa
 
 Middle-click or press ↑ to open the phone. Holding either sends the same D-pad Up hold to the game. Press C to look behind. On the map, middle-click and drag keep their original functions.
 
-On game build 1.0.2.1 with `NativeActions = 1`, scroll down on the phone home screen to move right to the next app, or up to move left. The game handles row changes and stops at the last app. Inside apps, the wheel scrolls up and down. Leave `WheelUp` and `WheelDown` unbound from global D-pad buttons.
+On game build 1.0.2.1 with `NativeActions = 1`, scroll down on the phone home screen to move right to the next app, or up to move left. The game handles row changes and stops at the last app. Inside apps, the wheel scrolls up and down. Left-click confirms and right-click goes back, as Enter and Backspace do. A click already held when the phone opens keeps its normal function. A click that closes the phone does nothing else until you let go. Leave `WheelUp` and `WheelDown` unbound from global D-pad buttons.
 
 On foot, scroll down for the next carried weapon or up for the previous one. The cycle includes unarmed and skips tools and stored items. Hold Tab to use the existing weapon wheel controls.
 
-In a scoped view or binoculars, scroll up/down to zoom in/out (`NativeAim = 1`). Phone navigation and zoom default to on, including with older `bindings.ini` files. Set `WheelPhoneScroll = 0` or `WheelZoom = 0` to disable either one.
+In a scoped view or binoculars, scroll up/down to zoom in/out (`NativeAim = 1`). Phone navigation and zoom are always on while `NativeActions = 1`. `WheelWeaponSwitch = 0` only turns off weapon switching.
 
 Keep your current controller scheme. With the default keyboard bindings, use **Shift** to run, **Space** to jump or use the handbrake, **Ctrl** to crouch or lean, **N** for the horn, and **Enter** to confirm menus. For automatic repeated taps, assign **Shift** to **Auto-Sprint Key** and choose **Tap A** under **Sprint Mode**. To mute controller feedback, set **Vibration & Haptics Strength** to **0** in the game's controller settings.
 
