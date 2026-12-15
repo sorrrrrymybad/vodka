@@ -14,8 +14,10 @@ branch needs on top of it:
   which checks that they carry one build ID of this commit and packages them, then add the
   overlay font's license (Noto Sans CJK, SIL OFL 1.1) to the package and its checksum.
 - All: all three in one go, for a local build.
+- Check: only check that upstream's build steps are still the ones mirrored here (used by
+  the scheduled upstream check, .github/workflows/upstream-check.yml).
 .PARAMETER Part
-Runtime, Launcher, Package or All.
+Runtime, Launcher, Package, All or Check.
 .PARAMETER RunId
 Numeric ID shared by the jobs of one CI run. Required for Runtime and Launcher. Defaults to
 the current UTC time (yyyyMMddHHmmss) for All.
@@ -25,7 +27,7 @@ Cargo output directory. Defaults to CARGO_TARGET_DIR, then the checkout's target
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Runtime', 'Launcher', 'Package', 'All')]
+    [ValidateSet('Runtime', 'Launcher', 'Package', 'All', 'Check')]
     [string]$Part,
     [ValidatePattern('^[0-9]{1,14}$')]
     [string]$RunId,
@@ -66,6 +68,10 @@ foreach ($line in $mirrored) {
     if (-not $upstreamText.Contains($line)) {
         throw "Upstream's build-release.ps1 no longer has `"$line`". Update the mirrored steps in build-custom.ps1."
     }
+}
+if ($Part -eq 'Check') {
+    Write-Host "Upstream's build-release.ps1 still has the $($mirrored.Count) mirrored build steps."
+    return
 }
 
 # PowerShell 7 passes $null to SetEnvironmentVariable as "", which Cargo rejects for some

@@ -1,0 +1,151 @@
+# Created by Sorrymybad
+# Checks each day, without changing any branch, what merging upstream (skuza-oss/vodka)
+# into custom would take: which files conflict, which translations upstream's new text
+# leaves behind, and whether upstream changed the build steps build-custom.ps1 mirrors.
+# It keeps one open issue (label upstream-sync) up to date with that, and closes it once
+# custom has merged upstream. The merge itself is scripts/merge-upstream.sh, run locally.
+name: Upstream check
+
+on:
+  schedule:
+    # 09:23 in Shanghai.
+    - cron: '23 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: upstream-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'sorrrrrymybad/vodka'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: custom
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Trial merge of upstream into custom
+        id: trial
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --quiet --tags https://github.com/skuza-oss/vodka.git '+refs/heads/main:refs/remotes/upstream/main'
+          upstream=$(git rev-parse upstream/main)
+          release=$(git describe --tags --abbrev=0 --match 'v*' "$upstream" 2>/dev/null || echo "")
+          echo "upstream=$upstream" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          if git merge-base --is-ancestor "$upstream" HEAD; then
+            echo "behind=0" >> "$GITHUB_OUTPUT"
+            echo "custom already includes upstream ${release:-main} (${upstream:0:12})."
+            exit 0
+          fi
+          behind=$(git rev-list --count HEAD..upstream/main)
+          echo "behind=$behind" >> "$GITHUB_OUTPUT"
+
+          # Releases not merged yet, oldest first: merge-upstream.sh merges them in this order.
+          releases=$(git tag --merged upstream/main --sort=v:refname --list 'v*' |
+            while read -r tag; do git merge-base --is-ancestor "$tag" HEAD || echo "$tag"; done)
+
+          # merge-tree exits 1 on conflicts and still writes the merged tree, markers included.
+          set +e
+          git merge-tree --write-tree --name-only HEAD upstream/main > merge.txt
+          status=$?
+          set -e
+          if [[ $status -gt 1 ]]; then cat merge.txt; exit "$status"; fi
+          tree=$(head -n1 merge.txt)
+          # The tree, then the conflicting files up to a blank line, then merge-tree's messages.
+          conflicts=$(awk 'NR == 1 { next } /^$/ { exit } { print }' merge.txt)
+
+          # The merged files, to check translations and build steps against upstream's new text.
+          mkdir merged
+          git archive "$tree" | tar -x -C merged
+          (cd merged && python3 scripts/i18n-coverage.py) > i18n.txt 2>&1 || true
+          (cd merged && pwsh -NoProfile -File scripts/build-custom.ps1 -Part Check) > build.txt 2>&1 || true
+
+          {
+            echo "Upstream ${release:-main} ([\`${upstream:0:12}\`](https://github.com/skuza-oss/vodka/commit/$upstream)) is $behind commits ahead of \`custom\`."
+            echo
+            if [[ -n "$releases" ]]; then
+              echo "Releases to merge, in order: $(echo $releases | sed 's/ /, /g'), then upstream main if it has moved on."
+            else
+              echo "Every upstream release is merged; upstream main has commits after the last one."
+            fi
+            echo
+            if [[ -n "$conflicts" ]]; then
+              echo "### Conflicting files (merging upstream main in one go)"
+              echo
+              echo "$conflicts" | sed 's/^/- `/; s/$/`/'
+              echo
+              echo "Merging release by release usually leaves fewer conflicts at a time, and rerere replays ones resolved before."
+            else
+              echo "### No conflicting files"
+              echo
+              echo "Upstream main merges into \`custom\` without conflicts."
+            fi
+            echo
+            echo "### Translations (\`scripts/i18n-coverage.py\` after the merge)"
+            echo
+            if [[ -n "$conflicts" ]]; then
+              echo "Conflicting files hold both sides here, so text upstream changed in them may still count as shown."
+              echo
+            fi
+            echo '```'
+            cat i18n.txt
+            echo '```'
+            echo
+            echo "### Build steps (\`build-custom.ps1 -Part Check\` after the merge)"
+            echo
+            echo '```'
+            cat build.txt
+            echo '```'
+            echo
+            echo "### To merge"
+            echo
+            echo '```sh'
+            echo 'git switch custom && git pull'
+            echo 'scripts/merge-upstream.sh   # stops on a conflict: resolve, git add, git commit --no-edit, run it again'
+            echo '```'
+            echo
+            echo "New overlay text that has no translation is drawn in English and logged once as \`overlay i18n: drawn in English\` in the game log."
+            echo
+            echo "_Checked by [Upstream check]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)._"
+          } > body.md
+          count=$(echo -n "$conflicts" | grep -c . || true)
+          if [[ $count -gt 0 ]]; then
+            echo "title=Merge upstream ${release:-main}: $count conflicting files" >> "$GITHUB_OUTPUT"
+          else
+            echo "title=Merge upstream ${release:-main}: no conflicts" >> "$GITHUB_OUTPUT"
+          fi
+          cat body.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Update the upstream-sync issue
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEHIND: ${{ steps.trial.outputs.behind }}
+          TITLE: ${{ steps.trial.outputs.title }}
+          RELEASE: ${{ steps.trial.outputs.release }}
+        run: |
+          set -euo pipefail
+          open=$(gh issue list --repo "$GITHUB_REPOSITORY" --label upstream-sync --state open --json number --jq '.[0].number // empty')
+          if [[ "$BEHIND" == 0 ]]; then
+            if [[ -n "$open" ]]; then
+              gh issue close "$open" --repo "$GITHUB_REPOSITORY" --comment "\`custom\` now includes upstream ${RELEASE:-main}."
+            fi
+            exit 0
+          fi
+          gh label create upstream-sync --repo "$GITHUB_REPOSITORY" --color 1d76db \
+            --description 'Upstream changes not merged into custom yet' 2>/dev/null || true
+          if [[ -n "$open" ]]; then
+            gh issue edit "$open" --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body-file body.md
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --label upstream-sync --title "$TITLE" --body-file body.md
+          fi
