@@ -9,22 +9,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging as wm;
 use super::{
     BACK, Band, CONFIRM, DOWN, LABEL_AT, LEFT, RIGHT, Row, State, Tone, UP, VALUE_AT, WHEN_AT,
 };
-use super::{change, fill, mnk, overlay, pick, span, t};
+use super::{change, mnk, overlay, pick, span};
 use crate::settings::{Opt, RUN_OUTPUT, ours};
 
 const START: u16 = VALUE_AT;
 const END: u16 = WHEN_AT - 3;
-fn reset_label() -> &'static str {
-    t("control.fov.reset", "[Reset]")
-}
-
-/// The slider's value as upstream shows it (`Game default`, `90 deg`), in the menu's language.
-fn value_text(opt: &Opt, value: Option<usize>) -> String {
-    match value {
-        None => t("control.fov.default", "Game default").to_owned(),
-        Some(i) => fill(t("control.fov.degrees", "{value} deg"), &[("value", &opt.def.choices[i].text)]),
-    }
-}
+const RESET: &str = "[Reset]";
 
 pub(super) fn row(opt: &Opt, selected: bool, edit: Option<usize>) -> Row {
     let value = edit.map_or(opt.wanted, pick);
@@ -40,20 +30,20 @@ pub(super) fn row(opt: &Opt, selected: bool, edit: Option<usize>) -> Row {
         spans: vec![
             span(
                 LABEL_AT,
-                t("setting.first_person_fov.label", opt.def.label),
+                opt.def.label,
                 if selected { Tone::Heading } else { Tone::Text },
             ),
-            span(21, value_text(opt, value), Tone::Value),
+            span(21, opt.text(value), Tone::Value),
             span(
                 WHEN_AT,
-                reset_label(),
+                RESET,
                 if value.is_some() {
                     Tone::Text
                 } else {
                     Tone::Dim
                 },
             ),
-            span(WHEN_AT + 10, t("when.now", "now"), Tone::Now),
+            span(WHEN_AT + 10, "now", Tone::Now),
         ],
     }
 }
@@ -171,7 +161,7 @@ fn drag(s: &mut State, column: f32, down: bool) -> bool {
     };
     let o = slider.option;
     let (start, end) = (f32::from(START), f32::from(END));
-    let reset = (f32::from(WHEN_AT)..f32::from(WHEN_AT) + f32::from(overlay::columns(reset_label()))).contains(&column);
+    let reset = (f32::from(WHEN_AT)..f32::from(WHEN_AT) + RESET.len() as f32).contains(&column);
     if !slider.dragging && !reset && !(start..=end).contains(&column) {
         return false;
     }

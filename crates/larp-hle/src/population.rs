@@ -138,11 +138,7 @@ impl PopulationState {
         if self.is_crowd_hooked() {
             String::new()
         } else {
-            larp_gpu::overlay::i18n::t(
-                "status.crowd.unavailable",
-                "Crowd density hooks are unavailable for this build.",
-            )
-            .to_owned()
+            "Crowd density hooks are unavailable for this build.".to_owned()
         }
     }
 
@@ -150,11 +146,7 @@ impl PopulationState {
         if self.is_traffic_hooked() {
             String::new()
         } else {
-            larp_gpu::overlay::i18n::t(
-                "status.traffic.unavailable",
-                "Traffic density hooks are unavailable for this build.",
-            )
-            .to_owned()
+            "Traffic density hooks are unavailable for this build.".to_owned()
         }
     }
 }

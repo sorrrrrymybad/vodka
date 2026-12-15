@@ -10,13 +10,12 @@ mod fov;
 use std::time::{Duration, Instant};
 
 use larp_game::settings::{Page, Target, When};
-use larp_gpu::overlay::i18n::{Lang, fill, t};
 use larp_gpu::overlay::{self, Band, Panel, Row, Span, Tone};
 
 use crate::modules::gameinput::mnk;
 use crate::vehicle::AutoCenterMode;
 
-use super::{Opt, Pick, QUEUED, State, save_choice, state};
+use super::{Pick, QUEUED, State, file, save_choice, state};
 
 /// The menu's actions, as bits of what is held.
 pub const UP: u32 = 1;
@@ -46,9 +45,6 @@ const WHEN_AT: u16 = 60;
 const ABOUT_ROWS: usize = 2;
 /// Rows of when its change takes effect.
 const EFFECT_ROWS: usize = 2;
-/// The columns of the wrapped lines under the options, which start at
-/// column 1: a closing mark may hang over the edge of a line.
-const TEXT_WIDTH: u16 = COLUMNS - 4;
 
 const PAGES: [Page; 2] = [Page::Picture, Page::Untested];
 const CONTROLS_PAGE: usize = 2;
@@ -216,32 +212,26 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
             s.menu.rebind = None;
             s.menu.rebind_swallow = true;
             let meta = mnk::CONTROLS[rb.control_idx];
-            let control = keybind_label(&meta);
             if vk == 0x1B /* Esc */ {
-                s.menu.note = Some(t("note.rebindCancelled", "Rebind cancelled.").to_owned());
+                s.menu.note = Some("Rebind cancelled.".to_owned());
             } else if vk == 0x2E /* Delete */ {
                 s.menu.note = Some(match mnk::set_binding(meta.key, None) {
-                    Ok(path) => fill(
-                        t("note.cleared", "Cleared {control} (saved {file})."),
-                        &[("control", &control), ("file", &file_name(&path))],
+                    Ok(path) => format!(
+                        "Cleared {} (saved {}).",
+                        meta.label,
+                        path.file_name().and_then(|n| n.to_str()).unwrap_or("bindings.ini")
                     ),
-                    Err(e) => fill(
-                        t("note.clearedNotSaved", "Cleared {control}, could not save ({error})."),
-                        &[("control", &control), ("error", &e)],
-                    ),
+                    Err(e) => format!("Cleared {}, could not save ({e}).", meta.label),
                 });
             } else {
-                let vk_name = mnk::vk_name(vk);
-                let name = key_name(&vk_name);
+                let name = mnk::vk_name(vk);
                 s.menu.note = Some(match mnk::set_binding(meta.key, Some(vk)) {
-                    Ok(path) => fill(
-                        t("note.bound", "Bound {control} -> {key} (saved {file})."),
-                        &[("control", &control), ("key", &name), ("file", &file_name(&path))],
+                    Ok(path) => format!(
+                        "Bound {} -> {name} ({}).",
+                        meta.label,
+                        path.file_name().and_then(|n| n.to_str()).unwrap_or("bindings.ini")
                     ),
-                    Err(e) => fill(
-                        t("note.boundNotSaved", "Could not bind {control} -> {key} ({error})."),
-                        &[("control", &control), ("key", &name), ("error", &e)],
-                    ),
+                    Err(e) => format!("Could not bind {} -> {name} ({e}).", meta.label),
                 });
             }
             show(s);
@@ -376,69 +366,63 @@ fn control_choice_text(row: ControlRow, idx: usize) -> String {
         ControlRow::InvertY
         | ControlRow::KeyboardDriving
         | ControlRow::NativeActions
-        | ControlRow::WheelWeaponSwitch => on_off(idx != 0).to_owned(),
-        ControlRow::SprintMode => {
-            let mode = mnk::SprintMode::ALL.get(idx).copied().unwrap_or_default().as_str();
-            t(&format!("choice.{mode}"), mode).to_owned()
+        | ControlRow::WheelWeaponSwitch => {
+            if idx != 0 { "on" } else { "off" }.to_owned()
         }
+        ControlRow::SprintMode => mnk::SprintMode::ALL
+            .get(idx)
+            .copied()
+            .unwrap_or_default()
+            .as_str()
+            .to_owned(),
         ControlRow::VehicleAutoCenter => match idx {
-            0 => t("choice.off", "off"),
-            1 => t("choice.autoHold", "auto (1.5s)"),
-            _ => t("choice.on", "on"),
+            0 => "off",
+            1 => "auto (1.5s)",
+            _ => "on",
         }
         .to_owned(),
-        ControlRow::PromptStyle => {
-            let mode = mnk::PromptMode::ALL.get(idx).copied().unwrap_or_default().as_str();
-            t(&format!("choice.{mode}"), mode).to_owned()
-        }
+        ControlRow::PromptStyle => mnk::PromptMode::ALL
+            .get(idx)
+            .copied()
+            .unwrap_or_default()
+            .as_str()
+            .to_owned(),
         ControlRow::Bind(_) | ControlRow::ResetDefaults => String::new(),
     }
 }
 
-/// A switch's value, in the menu's language.
-fn on_off(on: bool) -> &'static str {
-    if on { t("choice.on", "on") } else { t("choice.off", "off") }
-}
-
-/// The name of the file `path` is in, as the menu's notes give it.
-fn file_name(path: &std::path::Path) -> String {
-    path.file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("bindings.ini")
-        .to_owned()
-}
-
 fn apply_control_choice(s: &mut State, row: ControlRow, idx: usize) {
-    // A setting of bindings.ini by its key: its new value, and the file
-    // it was written to.
-    let saved = |name: &str, value: &str, p: &std::path::Path| {
-        let name = if Lang::current() == Lang::En { name } else { control_row_view(row).label };
-        let value = if Lang::current() == Lang::En { value.to_owned() } else { control_choice_text(row, idx) };
-        fill(
-            t("note.saved", "{name} -> {value} ({file})."),
-            &[("name", &name), ("value", &value), ("file", &file_name(p))],
-        )
+    let file_label = |p: &std::path::Path| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("bindings.ini")
+            .to_owned()
     };
     let res = match row {
         ControlRow::AimSensitivity => {
             let v = AIM_SENS_STEPS[idx.min(AIM_SENS_STEPS.len() - 1)];
-            mnk::set_aim_sensitivity(v).map(|p| saved("AimSensitivity", &format!("{v:.4}"), &p))
+            mnk::set_aim_sensitivity(v).map(|p| format!("AimSensitivity -> {v:.4} ({})", file_label(&p)))
         }
         ControlRow::StickSensitivity => {
             let v = STICK_SENS_STEPS[idx.min(STICK_SENS_STEPS.len() - 1)];
-            mnk::set_stick_sensitivity(v).map(|p| saved("Sensitivity", &format!("{v:.3}"), &p))
+            mnk::set_stick_sensitivity(v).map(|p| format!("Sensitivity -> {v:.3} ({})", file_label(&p)))
         }
         ControlRow::InvertY => {
             let on = idx != 0;
-            mnk::set_invert_y(on).map(|p| saved("InvertY", if on { "on" } else { "off" }, &p))
+            mnk::set_invert_y(on).map(|p| {
+                format!("InvertY -> {} ({})", if on { "on" } else { "off" }, file_label(&p))
+            })
         }
         ControlRow::SprintMode => {
             let mode = mnk::SprintMode::ALL.get(idx).copied().unwrap_or_default();
-            mnk::set_sprint_mode(mode).map(|p| saved("SprintMode", mode.as_str(), &p))
+            mnk::set_sprint_mode(mode)
+                .map(|p| format!("SprintMode -> {} ({})", mode.as_str(), file_label(&p)))
         }
         ControlRow::KeyboardDriving => {
             let on = idx != 0;
-            mnk::set_keyboard_driving(on).map(|p| saved("KeyboardDriving", if on { "on" } else { "off" }, &p))
+            mnk::set_keyboard_driving(on).map(|p| {
+                format!("KeyboardDriving -> {} ({})", if on { "on" } else { "off" }, file_label(&p))
+            })
         }
         ControlRow::VehicleAutoCenter => {
             let mode = match idx {
@@ -446,34 +430,36 @@ fn apply_control_choice(s: &mut State, row: ControlRow, idx: usize) {
                 1 => AutoCenterMode::Auto,
                 _ => AutoCenterMode::On,
             };
-            mnk::set_vehicle_auto_center_mode(mode).map(|p| saved("VehicleAutoCenter", mode.as_str(), &p))
+            mnk::set_vehicle_auto_center_mode(mode)
+                .map(|p| format!("VehicleAutoCenter -> {} ({})", mode.as_str(), file_label(&p)))
         }
         ControlRow::NativeActions => {
             let on = idx != 0;
-            mnk::set_native_actions_enabled(on).map(|p| saved("NativeActions", if on { "on" } else { "off" }, &p))
+            mnk::set_native_actions_enabled(on).map(|p| {
+                format!("NativeActions -> {} ({})", if on { "on" } else { "off" }, file_label(&p))
+            })
         }
         ControlRow::WheelWeaponSwitch => {
             let on = idx != 0;
-            mnk::set_wheel_weapon_switch_enabled(on).map(|p| saved("WheelWeaponSwitch", if on { "on" } else { "off" }, &p))
+            mnk::set_wheel_weapon_switch_enabled(on).map(|p| {
+                format!(
+                    "WheelWeaponSwitch -> {} ({})",
+                    if on { "on" } else { "off" },
+                    file_label(&p)
+                )
+            })
         }
         ControlRow::PromptStyle => {
             let mode = mnk::PromptMode::ALL.get(idx).copied().unwrap_or_default();
             mnk::set_prompt_mode(mode).map(|p| {
-                fill(
-                    t("note.savedNextStart", "{name} -> {value} (next start, {file})."),
-                    &[
-                        ("name", &t("control.promptStyle.label", "Prompts")),
-                        ("value", &t(&format!("choice.{}", mode.as_str()), mode.as_str())),
-                        ("file", &file_name(&p)),
-                    ],
-                )
+                format!("Prompts -> {} (next start, {})", mode.as_str(), file_label(&p))
             })
         }
         ControlRow::Bind(_) | ControlRow::ResetDefaults => return,
     };
     s.menu.note = Some(match res {
         Ok(msg) => msg,
-        Err(e) => fill(t("note.saveFailed", "Could not save bindings.ini ({error})."), &[("error", &e)]),
+        Err(e) => format!("Could not save bindings.ini ({e})."),
     });
 }
 
@@ -508,13 +494,7 @@ fn act_on_controls(s: &mut State, act: u32) {
         s.menu.page = (s.menu.page + 1) % PAGE_COUNT;
     } else if act & CONFIRM != 0 {
         if !mnk::enabled() {
-            s.menu.note = Some(
-                t(
-                    "note.mnkInactive",
-                    "Mouse & Keyboard inactive (check Enabled=1 or bindings.ini syntax).",
-                )
-                .to_owned(),
-            );
+            s.menu.note = Some("Mouse & Keyboard inactive (check Enabled=1 or bindings.ini syntax).".to_owned());
             return;
         }
         match row {
@@ -524,14 +504,11 @@ fn act_on_controls(s: &mut State, act: u32) {
             }
             ControlRow::ResetDefaults => {
                 s.menu.note = Some(match mnk::reset_defaults() {
-                    Ok(p) => fill(
-                        t("note.reset", "Reset controls to defaults ({file})."),
-                        &[("file", &file_name(&p))],
+                    Ok(p) => format!(
+                        "Reset controls to defaults ({}).",
+                        p.file_name().and_then(|n| n.to_str()).unwrap_or("bindings.ini")
                     ),
-                    Err(e) => fill(
-                        t("note.resetFailed", "Could not reset bindings.ini ({error})."),
-                        &[("error", &e)],
-                    ),
+                    Err(e) => format!("Could not reset bindings.ini ({e})."),
                 });
             }
             _ => s.menu.edit = Some(control_current_idx(row)),
@@ -593,9 +570,8 @@ fn act_on(s: &mut State, act: u32) {
     } else if act & CONFIRM != 0 {
         match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
             Some(var) => {
-                s.menu.note = Some(fill(
-                    t("note.fixedByEnv", "Fixed by {var} in the environment: not changed here."),
-                    &[("var", &var)],
+                s.menu.note = Some(format!(
+                    "Fixed by {var} in the environment: not changed here."
                 ))
             }
             None => {
@@ -639,7 +615,7 @@ fn change(s: &mut State, o: usize, to: Pick) {
         if def.target == Target::FirstPersonFov {
             super::ours(def.target, opt.written());
         }
-        s.menu.note = Some(t("note.settingsSaveFailed", "Could not save settings.ini. Check file access and try again.").into());
+        s.menu.note = Some("Could not save settings.ini. Check file access and try again.".into());
         tracing::warn!(path = %s.path.display(), %e, "settings: menu choice not saved");
         return;
     }
@@ -667,101 +643,25 @@ fn change(s: &mut State, o: usize, to: Pick) {
     );
 }
 
-/// `text` as the status line shows it: what is too long for the line is cut
-/// at its start, which a "..." marks.
-fn tail(text: &str, width: u16) -> String {
-    if overlay::columns(text) <= width {
-        return text.to_owned();
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    // VODKA custom: translate the whole text before it is broken into lines (overlay/i18n.rs).
+    if overlay::i18n::Lang::current() != overlay::i18n::Lang::En {
+        let lines = overlay::wrap(&overlay::i18n::tr(text), u16::try_from(width).unwrap_or(u16::MAX));
+        return if lines.is_empty() { vec![String::new()] } else { lines };
     }
-    let mut taken = 0;
-    let mut start = text.len();
-    for (at, c) in text.char_indices().rev() {
-        let cells = overlay::columns(c.encode_utf8(&mut [0; 4]));
-        if taken + cells + 3 > width {
-            break;
-        }
-        taken += cells;
-        start = at;
-    }
-    format!("...{}", &text[start..])
-}
-
-/// An option's value as the menu shows it, in the menu's language.
-fn value_text(opt: &Opt, pick: Pick) -> String {
-    let choice = |text: &str| t(&format!("choice.{text}"), text).to_owned();
-    match pick {
-        Some(i) if opt.def.target == Target::Upscaler && opt.def.choices[i].text == "off" => {
-            t("choice.taau", "Game Default (TAAU)").to_owned()
-        }
-        Some(i) => choice(opt.def.choices[i].text),
-        None if let Some(ours) = opt.def.target.layer_default() => {
-            // The full fallback description overlaps the timing column in edit mode.
-            let value = if matches!(opt.def.target, Target::Upscaler | Target::FrameGenerator) {
-                t("choice.DLSS where the card has it, else FSR", "DLSS/FSR").to_owned()
-            } else {
-                choice(ours)
-            };
-            fill(t("choice.defaultWith", "default ({ours})"), &[("ours", &value)])
-        }
-        None => match opt.title {
-            Some(v) => {
-                let value = opt.number(v);
-                fill(t("choice.titleWith", "title ({value})"), &[("value", &choice(&value))])
+    let mut lines = vec![String::new()];
+    for word in text.split_whitespace() {
+        let line = lines.last_mut().expect("one line at least");
+        if !line.is_empty() && line.len() + 1 + word.len() > width {
+            lines.push(word.to_owned());
+        } else {
+            if !line.is_empty() {
+                line.push(' ');
             }
-            None => choice("title"),
-        },
+            line.push_str(word);
+        }
     }
-}
-
-/// When a change takes effect, as the rows under the options say.
-fn effect_text(when: When) -> String {
-    match when {
-        When::Now => t("effect.now", "Takes effect at once.").to_owned(),
-        When::Reset => t(
-            "effect.reset",
-            "Takes effect at once: the title makes its renderer's resources again.",
-        )
-        .to_owned(),
-        When::Start(why) => fill(
-            t("effect.nextStart", "Takes effect at the next start ({why})."),
-            &[("why", &t(&format!("why.{why}"), why))],
-        ),
-    }
-}
-
-/// A control's label, description and default key, in the menu's language.
-fn keybind_label(m: &mnk::ControlMeta) -> &'static str {
-    t(&format!("keybind.{}.label", m.key), m.label)
-}
-
-fn keybind_about(m: &mnk::ControlMeta) -> &'static str {
-    t(&format!("keybind.{}.about", m.key), m.about)
-}
-
-fn keybind_default(m: &mnk::ControlMeta) -> String {
-    keys_text(m.default_text)
-}
-
-/// A key's name, as the menu shows it in the menu's language.
-fn key_name(name: &str) -> &str {
-    t(&format!("key.{name}"), name)
-}
-
-/// The keys of a binding's text, one after the other.
-fn keys_text(keys: &str) -> String {
-    if Lang::current() == Lang::En {
-        return keys.to_owned();
-    }
-    keys.split(", ").map(key_name).collect::<Vec<_>>().join("、")
-}
-
-/// A control's keys, or why it has none.
-fn binding_text(key: &str) -> String {
-    match mnk::format_binding(key).as_str() {
-        "(off)" => t("bind.off", "(off)").to_owned(),
-        "(unbound)" => t("bind.unbound", "(unbound)").to_owned(),
-        keys => keys_text(keys),
-    }
+    lines
 }
 
 fn span(column: u16, text: impl Into<String>, tone: Tone) -> Span {
@@ -778,168 +678,100 @@ fn rule() -> Row {
 
 fn when_text(when: When) -> (&'static str, Tone) {
     match when {
-        When::Now => (t("when.now", "now"), Tone::Now),
-        When::Reset => (t("when.nowResets", "now, resets"), Tone::Now),
-        When::Start(_) => (t("when.nextStart", "next start"), Tone::Later),
+        When::Now => ("now", Tone::Now),
+        When::Reset => ("now, resets", Tone::Now),
+        When::Start(_) => ("next start", Tone::Later),
     }
 }
 
 fn title_bar(page: usize) -> Row {
-    let mut title = vec![span(1, t("menu.title", "Settings"), Tone::Heading)];
+    let mut title = vec![span(1, "Settings", Tone::Heading)];
     let mut column = 42;
-    let names = [
-        t("menu.page.picture", "Picture"),
-        t("menu.page.untested", "Untested"),
-        t("menu.page.controls", "Controls"),
-    ];
-    for (i, name) in names.iter().enumerate() {
+    for (i, name) in ["Picture", "Untested", "Controls"].iter().enumerate() {
         let tone = if i == page { Tone::Value } else { Tone::Dim };
         let text = if i == page {
             format!("[{name}]")
         } else {
             format!(" {name} ")
         };
-        let width = overlay::columns(&text) + 1;
+        let width = text.len() as u16 + 1;
         title.push(span(column, text, tone));
         column += width;
     }
     row(Band::Title, title)
 }
 
-/// A row of the controls page as the menu shows it.
-struct ControlView {
-    label: &'static str,
-    value: String,
-    when: &'static str,
-    tone: Tone,
-    about: &'static str,
-}
-
-fn control_row_view(r: ControlRow) -> ControlView {
-    let now = t("when.now", "now");
-    let next_start = t("when.nextStart", "next start");
+fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'static str) {
     match r {
-        ControlRow::AimSensitivity => ControlView {
-            label: t("control.aimSensitivity.label", "Aim sensitivity"),
-            value: format!("{:.4}", mnk::aim_sensitivity()),
-            when: now,
-            tone: Tone::Now,
-            about: t(
-                "control.aimSensitivity.about",
-                "1:1 native mouse sensitivity (rad/count). Hotkeys: [ / ] adjust live.",
-            ),
-        },
-        ControlRow::StickSensitivity => ControlView {
-            label: t("control.stickSensitivity.label", "Stick sensitivity"),
-            value: format!("{:.3}", mnk::stick_sensitivity()),
-            when: now,
-            tone: Tone::Now,
-            about: t(
-                "control.stickSensitivity.about",
-                "Mouse-to-right-stick speed (used on weapon wheel and Alt RightStickMouse).",
-            ),
-        },
-        ControlRow::InvertY => ControlView {
-            label: t("control.invertY.label", "Invert Y"),
-            value: on_off(mnk::invert_y()).to_owned(),
-            when: now,
-            tone: Tone::Now,
-            about: t("control.invertY.about", "Invert vertical 1:1 mouse aiming."),
-        },
-        ControlRow::SprintMode => {
-            let mode = mnk::sprint_mode().as_str();
-            ControlView {
-                label: t("control.sprintMode.label", "Sprint mode"),
-                value: t(&format!("choice.{mode}"), mode).to_owned(),
-                when: now,
-                tone: Tone::Now,
-                about: t(
-                    "control.sprintMode.about",
-                    "Optional Auto-Sprint mode: tap (auto-tap A), holda (hold A), click/hold (LS for Standard FPS).",
-                ),
+        ControlRow::AimSensitivity => (
+            "Aim sensitivity",
+            format!("{:.4}", mnk::aim_sensitivity()),
+            "now",
+            "1:1 native mouse sensitivity (rad/count). Hotkeys: [ / ] adjust live.",
+        ),
+        ControlRow::StickSensitivity => (
+            "Stick sensitivity",
+            format!("{:.3}", mnk::stick_sensitivity()),
+            "now",
+            "Mouse-to-right-stick speed (used on weapon wheel and Alt RightStickMouse).",
+        ),
+        ControlRow::InvertY => (
+            "Invert Y",
+            if mnk::invert_y() { "on" } else { "off" }.to_owned(),
+            "now",
+            "Invert vertical 1:1 mouse aiming.",
+        ),
+        ControlRow::SprintMode => (
+            "Sprint mode",
+            mnk::sprint_mode().as_str().to_owned(),
+            "now",
+            "Optional Auto-Sprint mode: tap (auto-tap A), holda (hold A), click/hold (LS for Standard FPS).",
+        ),
+        ControlRow::KeyboardDriving => (
+            "Keyboard driving",
+            if mnk::keyboard_driving_setting() { "on" } else { "off" }.to_owned(),
+            "now",
+            "W/S gas/brake or throttle, Shift/Ctrl lean or pitch, Space handbrake/boat jump, Q/E yaw, G gear. F5 toggles.",
+        ),
+        ControlRow::VehicleAutoCenter => (
+            "Vehicle auto-center",
+            match mnk::vehicle_auto_center_mode() {
+                AutoCenterMode::Off => "off",
+                AutoCenterMode::Auto => "auto (1.5s)",
+                AutoCenterMode::On => "on",
             }
-        }
-        ControlRow::KeyboardDriving => ControlView {
-            label: t("control.keyboardDriving.label", "Keyboard driving"),
-            value: on_off(mnk::keyboard_driving_setting()).to_owned(),
-            when: now,
-            tone: Tone::Now,
-            about: t(
-                "control.keyboardDriving.about",
-                "W/S gas/brake or throttle, Shift/Ctrl lean or pitch, Space handbrake/boat jump, Q/E yaw, G gear. F5 toggles.",
-            ),
-        },
-        ControlRow::VehicleAutoCenter => {
-            let live = crate::vehicle::auto_center_hook_active();
-            ControlView {
-                label: t("control.vehicleAutoCenter.label", "Vehicle auto-center"),
-                value: match mnk::vehicle_auto_center_mode() {
-                    AutoCenterMode::Off => t("choice.off", "off"),
-                    AutoCenterMode::Auto => t("choice.autoHold", "auto (1.5s)"),
-                    AutoCenterMode::On => t("choice.on", "on"),
-                }
-                .to_owned(),
-                when: if live { now } else { next_start },
-                tone: if live { Tone::Now } else { Tone::Later },
-                about: t(
-                    "control.vehicleAutoCenter.about",
-                    "Vehicle follow camera: auto (1.5s mouse hold), off (never), or on (stock). F8 cycles live.",
-                ),
-            }
-        }
-        ControlRow::NativeActions => ControlView {
-            label: t("control.nativeActions.label", "Native PC actions"),
-            value: on_off(mnk::native_actions_enabled()).to_owned(),
-            when: now,
-            tone: Tone::Now,
-            about: t(
-                "control.nativeActions.about",
-                "Surgical GTA VI native controls: wheel weapon switch, H headlights, G quick-throw, X shoulder, Ctrl dive, RMB car aim.",
-            ),
-        },
-        ControlRow::WheelWeaponSwitch => ControlView {
-            label: t("control.wheelWeaponSwitch.label", "Wheel weapon switch"),
-            value: on_off(mnk::wheel_weapon_switch_enabled()).to_owned(),
-            when: now,
-            tone: Tone::Now,
-            about: t(
-                "control.wheelWeaponSwitch.about",
-                "Scroll wheel cycles weapons on foot and items inside Weapon Wheel (Map zoom and Menus unaffected).",
-            ),
-        },
-        ControlRow::PromptStyle => {
-            let mode = mnk::prompt_mode().as_str();
-            ControlView {
-                label: t("control.promptStyle.label", "Button prompts"),
-                value: t(&format!("choice.{mode}"), mode).to_owned(),
-                when: next_start,
-                tone: Tone::Later,
-                about: t(
-                    "control.promptStyle.about",
-                    "On-screen icon style: auto (PC key caps with bindings.ini), keys, xbox, or playstation.",
-                ),
-            }
-        }
+            .to_owned(),
+            if crate::vehicle::auto_center_hook_active() { "now" } else { "next start" },
+            "Vehicle follow camera: auto (1.5s mouse hold), off (never), or on (stock). F8 cycles live.",
+        ),
+        ControlRow::NativeActions => (
+            "Native PC actions",
+            if mnk::native_actions_enabled() { "on" } else { "off" }.to_owned(),
+            "now",
+            "Surgical GTA VI native controls: wheel weapon switch, H headlights, G quick-throw, X shoulder, Ctrl dive, RMB car aim.",
+        ),
+        ControlRow::WheelWeaponSwitch => (
+            "Wheel weapon switch",
+            if mnk::wheel_weapon_switch_enabled() { "on" } else { "off" }.to_owned(),
+            "now",
+            "Scroll wheel cycles weapons on foot and items inside Weapon Wheel (Map zoom and Menus unaffected).",
+        ),
+        ControlRow::PromptStyle => (
+            "Button prompts",
+            mnk::prompt_mode().as_str().to_owned(),
+            "next start",
+            "On-screen icon style: auto (PC key caps with bindings.ini), keys, xbox, or playstation.",
+        ),
         ControlRow::Bind(i) => {
             let m = mnk::CONTROLS[i];
-            ControlView {
-                label: keybind_label(&m),
-                value: binding_text(m.key),
-                when: t("when.rebind", "rebind"),
-                tone: Tone::Dim,
-                about: keybind_about(&m),
-            }
+            (m.label, mnk::format_binding(m.key), "rebind", m.about)
         }
-        ControlRow::ResetDefaults => ControlView {
-            label: t("control.reset.label", "Reset controls to defaults"),
-            value: t("control.reset.value", "press Enter").to_owned(),
-            when: now,
-            tone: Tone::Now,
-            about: t(
-                "control.reset.about",
-                "Restore all default Mouse & Keyboard settings and bindings in bindings.ini.",
-            ),
-        },
+        ControlRow::ResetDefaults => (
+            "Reset controls to defaults",
+            "press Enter".to_owned(),
+            "now",
+            "Restore all default Mouse & Keyboard settings and bindings in bindings.ini.",
+        ),
     }
 }
 
@@ -952,14 +784,7 @@ fn show_controls(s: &State) {
     rows.push(row(
         Band::Plain,
         vec![
-            span(
-                1,
-                t(
-                    "menu.controls.about",
-                    "Mouse and keyboard follow the active controller layout.",
-                ),
-                Tone::Dim,
-            ),
+            span(1, "Live Mouse & Keyboard (set in-game Controls preset to Classic).", Tone::Dim),
             span(WHEN_AT + 6, format!("{}/{}", at + 1, list.len()), Tone::Dim),
         ],
     ));
@@ -971,49 +796,43 @@ fn show_controls(s: &State) {
             continue;
         };
         let selected = top + slot == at;
-        let view = control_row_view(item);
+        let (label, value, when, _) = control_row_view(item);
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
-        let mut spans = vec![span(LABEL_AT, view.label, label_tone)];
+        let when_tone = match when {
+            "next start" => Tone::Later,
+            "rebind" => Tone::Dim,
+            _ => Tone::Now,
+        };
+        let mut spans = vec![span(LABEL_AT, label, label_tone)];
         if selected && s.menu.rebind.is_some() {
-            spans.push(span(VALUE_AT, t("control.listening", "[ Press key... ]"), Tone::Later));
-            spans.push(span(WHEN_AT, t("when.listening", "listening"), Tone::Later));
+            spans.push(span(VALUE_AT, "[ Press key... ]", Tone::Later));
+            spans.push(span(WHEN_AT, "listening", Tone::Later));
         } else if let Some(e) = s.menu.edit.filter(|_| selected) {
             spans.push(span(VALUE_AT, format!("< {} >", control_choice_text(item, e)), Tone::Value));
-            spans.push(span(WHEN_AT, view.when, view.tone));
+            spans.push(span(WHEN_AT, when, when_tone));
         } else {
-            spans.push(span(VALUE_AT, view.value, Tone::Value));
-            spans.push(span(WHEN_AT, view.when, view.tone));
+            spans.push(span(VALUE_AT, value, Tone::Value));
+            spans.push(span(WHEN_AT, when, when_tone));
         }
         rows.push(row(if selected { Band::Selected } else { Band::Plain }, spans));
     }
 
     rows.push(rule());
-    let about_text = list.get(at).map_or("", |&item| control_row_view(item).about);
-    let mut about = overlay::wrap(about_text, TEXT_WIDTH);
+    let about_text = list.get(at).map_or("", |&item| control_row_view(item).3);
+    let mut about = wrap(about_text, (COLUMNS - 2) as usize);
     about.resize(ABOUT_ROWS, String::new());
     for line in about.into_iter().take(ABOUT_ROWS) {
         rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
     }
 
     let effect_text = if s.menu.rebind.is_some() {
-        t(
-            "effect.rebind",
-            "Press any keyboard key or Mouse1..Mouse5 to bind. Esc cancels; Delete clears.",
-        )
-        .to_owned()
+        "Press any keyboard key or Mouse1..Mouse5 to bind. Esc cancels; Delete clears.".to_owned()
     } else if let Some(ControlRow::Bind(i)) = list.get(at).copied() {
-        fill(
-            t("effect.bind", "Default: {default}. Applies immediately and saves to bindings.ini."),
-            &[("default", &keybind_default(&mnk::CONTROLS[i]))],
-        )
+        format!("Default: {}. Applies immediately and saves to bindings.ini.", mnk::CONTROLS[i].default_text)
     } else {
-        t(
-            "effect.controls",
-            "Applies immediately and saves to bindings.ini. Hotkeys: F5 on-foot, F6 cursor, F8 auto-center, [/] sens.",
-        )
-        .to_owned()
+        "Applies immediately and saves to bindings.ini. Hotkeys: F5 on-foot, F6 cursor, F8 auto-center, [/] sens.".to_owned()
     };
-    let mut effect = overlay::wrap(&effect_text, TEXT_WIDTH);
+    let mut effect = wrap(&effect_text, (COLUMNS - 2) as usize);
     effect.resize(EFFECT_ROWS, String::new());
     for line in effect.into_iter().take(EFFECT_ROWS) {
         rows.push(row(
@@ -1023,24 +842,31 @@ fn show_controls(s: &State) {
     }
 
     let status = s.menu.note.clone().unwrap_or_else(|| match mnk::bindings_path() {
-        Some(p) => fill(t("status.file", "File: {path}"), &[("path", &p.display())]),
-        None => t(
-            "status.inactive",
-            "Inactive: Mouse & Keyboard disabled (LARP_MNK=0, Enabled=0, or invalid bindings.ini).",
-        )
-        .to_owned(),
+        Some(p) => format!("File: {}", p.display()),
+        None => "Inactive: Mouse & Keyboard disabled (LARP_MNK=0, Enabled=0, or invalid bindings.ini).".to_owned(),
     });
-    rows.push(row(Band::Plain, vec![span(1, tail(&status, COLUMNS - 2), Tone::Later)]));
+    let max_status = (COLUMNS - 2) as usize;
+    let status = if status.chars().count() > max_status {
+        let tail: String = status
+            .chars()
+            .rev()
+            .take(max_status - 3)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        format!("...{tail}")
+    } else {
+        status
+    };
+    rows.push(row(Band::Plain, vec![span(1, status, Tone::Later)]));
     rows.push(rule());
     let hints = if s.menu.rebind.is_some() {
-        t("hint.rebind", "Press key or Mouse1-5   Esc cancel   Delete clear")
+        "Press key or Mouse1-5   Esc cancel   Delete clear"
     } else if s.menu.edit.is_some() {
-        t("hint.edit", "Left/Right choose   A/Enter set   B/Esc cancel")
+        "Left/Right choose   A/Enter set   B/Esc cancel"
     } else {
-        t(
-            "hint.controls",
-            "Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  F10 hide",
-        )
+        "Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  F10 hide"
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
     overlay::show(Panel { columns: COLUMNS, rows });
@@ -1060,11 +886,8 @@ fn show(s: &mut State) {
     let mut rows = Vec::new();
     rows.push(title_bar(page));
     let about_page = match PAGES[page] {
-        Page::Picture => t("menu.page.picture.about", "Read in the title's code."),
-        Page::Untested => t(
-            "menu.page.untested.about",
-            "Read by the title; their effect on this host is not known.",
-        ),
+        Page::Picture => "Read in the title's code.",
+        Page::Untested => "Read by the title; their effect on this host is not known.",
     };
     rows.push(row(
         Band::Plain,
@@ -1090,22 +913,25 @@ fn show(s: &mut State) {
             continue;
         }
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
-        let label = t(&format!("setting.{}.label", opt.def.key), opt.def.label);
-        let mut spans = vec![span(LABEL_AT, label, label_tone)];
+        let mut spans = vec![span(LABEL_AT, opt.def.label, label_tone)];
         match (&opt.env, s.menu.edit.filter(|_| selected)) {
             (Some((text, _)), _) => {
                 spans.push(span(VALUE_AT, text.clone(), Tone::Fixed));
-                spans.push(span(WHEN_AT, t("when.environment", "environment"), Tone::Fixed));
+                spans.push(span(WHEN_AT, "environment", Tone::Fixed));
             }
             (None, Some(e)) => {
-                spans.push(span(VALUE_AT, format!("< {} >", value_text(opt, pick(e))), Tone::Value));
-                let (w, tone) = when_text(opt.when(s.live));
-                spans.push(span(WHEN_AT, w, tone));
+                spans.push(span(
+                    VALUE_AT,
+                    format!("< {} >", opt.text(pick(e))),
+                    Tone::Value,
+                ));
+                let (w, t) = when_text(opt.when(s.live));
+                spans.push(span(WHEN_AT, w, t));
             }
             (None, None) => {
-                spans.push(span(VALUE_AT, value_text(opt, opt.wanted), Tone::Value));
-                let (w, tone) = when_text(opt.when(s.live));
-                spans.push(span(WHEN_AT, w, tone));
+                spans.push(span(VALUE_AT, opt.text(opt.wanted), Tone::Value));
+                let (w, t) = when_text(opt.when(s.live));
+                spans.push(span(WHEN_AT, w, t));
             }
         }
         rows.push(row(
@@ -1119,9 +945,7 @@ fn show(s: &mut State) {
     }
     rows.push(rule());
     let selected = list.get(at).map(|&o| &s.opts[o]);
-    let mut about = selected.map_or_else(Vec::new, |o| {
-        overlay::wrap(t(&format!("setting.{}.about", o.def.key), o.def.about), TEXT_WIDTH)
-    });
+    let mut about = selected.map_or_else(Vec::new, |o| wrap(o.def.about, (COLUMNS - 2) as usize));
     about.resize(ABOUT_ROWS, String::new());
     for line in about.into_iter().take(ABOUT_ROWS) {
         rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
@@ -1129,10 +953,7 @@ fn show(s: &mut State) {
     let (effect, effect_tone, state_line) = match selected {
         Some(o) => match (&o.env, o.def.env) {
             (Some((text, _)), Some(var)) => (
-                fill(
-                    t("effect.fixedByEnv", "Fixed by {var}={text} in the environment; the file's value is not used."),
-                    &[("var", &var), ("text", text)],
-                ),
+                format!("Fixed by {var}={text} in the environment; the file's value is not used."),
                 Tone::Fixed,
                 if o.def.target == Target::UpscalerScale {
                     super::ours_status(o.def.target)
@@ -1148,16 +969,16 @@ fn show(s: &mut State) {
                     Tone::Later
                 };
                 let running = if o.wanted != o.running && !matches!(when, When::Now | When::Reset) {
-                    fill(t("effect.thisRun", "This run: {value}."), &[("value", &value_text(o, o.running))])
+                    format!("This run: {}.", o.text(o.running))
                 } else {
                     super::ours_status(o.def.target)
                 };
-                (effect_text(when), tone, running)
+                (file::when(when), tone, running)
             }
         },
         None => (String::new(), Tone::Dim, String::new()),
     };
-    let mut effect = overlay::wrap(&effect, TEXT_WIDTH);
+    let mut effect = wrap(&effect, (COLUMNS - 2) as usize);
     effect.resize(EFFECT_ROWS, String::new());
     for line in effect.into_iter().take(EFFECT_ROWS) {
         rows.push(row(Band::Plain, vec![span(1, line, effect_tone)]));
@@ -1170,21 +991,18 @@ fn show(s: &mut State) {
             Band::Plain,
             vec![span(
                 1,
-                t("status.noHooks", "No hooks for this build: the title's settings are not changed."),
+                "No hooks for this build: the title's settings are not changed.",
                 Tone::Fixed,
             )],
         );
     }
     rows.push(rule());
     let hints = if s.menu.edit.is_some() && selected.is_some_and(|o| o.def.target == Target::FirstPersonFov) {
-        t("hint.fov", "Left/Right adjust   Down reset   A/Enter save   B/Esc cancel")
+        "Left/Right adjust   Down reset   A/Enter save   B/Esc cancel"
     } else if s.menu.edit.is_some() {
-        t("hint.edit", "Left/Right choose   A/Enter set   B/Esc cancel")
+        "Left/Right choose   A/Enter set   B/Esc cancel"
     } else {
-        t(
-            "hint.settings",
-            "Up/Down move   Left/Right page   A/Enter change   B/Esc close   F10 hide",
-        )
+        "Up/Down move   Left/Right page   A/Enter change   B/Esc close   F10 hide"
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
     overlay::show(Panel {
@@ -1196,7 +1014,6 @@ fn show(s: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use larp_gpu::overlay::i18n::{Lang, fill, in_lang};
 
     #[test]
     fn reflection_quality_waits_for_restart_in_both_directions() {
@@ -1288,155 +1105,10 @@ mod tests {
     fn the_screen_effects_help_fits_the_panel() {
         for key in ["depth_of_field", "vignette", "aim_vignette", "dark_edges", "heat_haze"] {
             let def = larp_game::settings::SETTINGS.iter().find(|s| s.key == key).expect(key);
-            let about = overlay::wrap(def.about, TEXT_WIDTH);
+            let about = wrap(def.about, (COLUMNS - 2) as usize);
             assert!(about.len() <= ABOUT_ROWS, "{key}: {about:?}");
             assert!(def.about.starts_with("Experimental"), "{key}");
-            assert!(overlay::columns(def.label) < VALUE_AT - LABEL_AT, "{key}");
-        }
-    }
-
-    /// In every language the settings' labels fit before the value's
-    /// column, and the Chinese descriptions are shown whole.
-    #[test]
-    fn the_translated_settings_fit_the_panel() {
-        for def in larp_game::settings::SETTINGS.iter().filter(|s| !s.at_launch() && !s.ini_only()) {
-            for lang in [Lang::En, Lang::ZhCn, Lang::ZhTw] {
-                let label = in_lang(lang, &format!("setting.{}.label", def.key), def.label);
-                assert!(overlay::columns_in(lang, label) < VALUE_AT - LABEL_AT, "{lang:?} {}: {label}", def.key);
-                if lang == Lang::En {
-                    continue;
-                }
-                let about = in_lang(lang, &format!("setting.{}.about", def.key), "");
-                assert!(!about.is_empty(), "{lang:?} {}: missing description", def.key);
-                assert!(!in_lang(lang, &format!("setting.{}.label", def.key), "").is_empty(), "{lang:?} {}", def.key);
-                let lines = overlay::wrap_in(lang, about, TEXT_WIDTH);
-                assert!(lines.len() <= ABOUT_ROWS, "{lang:?} {}: {lines:?}", def.key);
-            }
-        }
-    }
-
-    /// Every translated text of the menu fits where it is shown: a
-    /// setting's value in the value's column, its timing in the timing
-    /// column, and a hint or a state line in the panel's width.
-    #[test]
-    fn the_translated_texts_fit_where_they_are_shown() {
-        // The texts of the timing and value columns, and the lines that
-        // are shown as they are (the others are cut or wrapped to fit).
-        const TIMING: &[&str] = &[
-            "when.now",
-            "when.nowResets",
-            "when.nextStart",
-            "when.environment",
-            "when.rebind",
-            "when.listening",
-        ];
-        const VALUES: &[&str] = &["bind.off", "bind.unbound", "control.listening", "control.reset.value"];
-        const LINES: &[&str] = &[
-            "menu.page.picture.about",
-            "menu.page.untested.about",
-            "menu.controls.about",
-            "hint.settings",
-            "hint.edit",
-            "hint.fov",
-            "hint.controls",
-            "hint.rebind",
-            "note.rebindCancelled",
-            "note.mnkInactive",
-            "status.noHooks",
-            "status.inactive",
-        ];
-        for lang in [Lang::ZhCn, Lang::ZhTw] {
-            // A text of a key that must be translated, in `columns`.
-            let fits = |key: &str, columns: u16| {
-                let text = in_lang(lang, key, "");
-                assert!(!text.is_empty(), "{lang:?} {key} is not translated");
-                assert!(overlay::columns_in(lang, text) <= columns, "{lang:?} {key}: {text}");
-            };
-            // A text in `columns`, English if it has no translation.
-            let holds = |key: &str, english: &str, columns: u16| {
-                let text = in_lang(lang, key, english);
-                assert!(overlay::columns_in(lang, text) <= columns, "{lang:?} {key}: {text}");
-            };
-            // An effect line, in its two rows.
-            let rows = |key: &str, text: &str| {
-                let lines = overlay::wrap_in(lang, text, TEXT_WIDTH);
-                assert!(lines.len() <= EFFECT_ROWS, "{lang:?} {key}: {lines:?}");
-            };
-            for &key in TIMING {
-                fits(key, WHEN_AT - VALUE_AT);
-            }
-            for &key in VALUES {
-                fits(key, WHEN_AT - VALUE_AT);
-            }
-            for &key in LINES {
-                fits(key, COLUMNS - 2);
-            }
-            // The title bar: its title, then its three page names from
-            // column 42 on, each in a bracket or a space on either side.
-            fits("menu.title", 40);
-            let names: u16 = ["menu.page.picture", "menu.page.untested", "menu.page.controls"]
-                .iter()
-                .map(|key| overlay::columns_in(lang, in_lang(lang, key, "")) + 3)
-                .sum();
-            assert!(names <= COLUMNS - 42, "{lang:?} title bar: {names} columns");
-            for def in larp_game::settings::SETTINGS.iter().filter(|s| !s.at_launch() && !s.ini_only()) {
-                let longest = def.choices.iter().map(|c| c.text).max_by_key(|text| text.len()).unwrap_or("");
-                for choice in def.choices {
-                    holds(&format!("choice.{}", choice.text), choice.text, WHEN_AT - VALUE_AT);
-                    let value = in_lang(lang, &format!("choice.{}", choice.text), choice.text);
-                    rows("effect.thisRun", &fill(in_lang(lang, "effect.thisRun", ""), &[("value", &value)]));
-                }
-                holds("choice.autoHold", "auto (1.5s)", WHEN_AT - VALUE_AT);
-                if let Some(ours) = def.target.layer_default() {
-                    let value = in_lang(lang, &format!("choice.{ours}"), ours);
-                    let text = fill(in_lang(lang, "choice.defaultWith", ""), &[("ours", &value)]);
-                    assert!(overlay::columns_in(lang, &text) <= WHEN_AT - VALUE_AT, "{lang:?} {}: {text}", def.key);
-                }
-                if let larp_game::settings::When::Start(why) = def.when {
-                    let why = in_lang(lang, &format!("why.{why}"), why);
-                    rows("effect.nextStart", &fill(in_lang(lang, "effect.nextStart", ""), &[("why", &why)]));
-                }
-                if let Some(var) = def.env {
-                    let text = in_lang(lang, &format!("choice.{longest}"), longest);
-                    rows("effect.fixedByEnv", &fill(in_lang(lang, "effect.fixedByEnv", ""), &[("var", &var), ("text", &text)]));
-                }
-            }
-            for mode in mnk::SprintMode::ALL {
-                holds(&format!("choice.{}", mode.as_str()), mode.as_str(), WHEN_AT - VALUE_AT);
-            }
-            for mode in mnk::PromptMode::ALL {
-                holds(&format!("choice.{}", mode.as_str()), mode.as_str(), WHEN_AT - VALUE_AT);
-            }
-            for key in ["effect.now", "effect.reset", "effect.rebind", "effect.controls"] {
-                rows(key, in_lang(lang, key, ""));
-            }
-            // A control's keys are what its value column shows until it
-            // is rebound.
-            for m in mnk::CONTROLS {
-                let keys = m.default_text.split(", ")
-                    .map(|name| in_lang(lang, &format!("key.{name}"), name))
-                    .collect::<Vec<_>>().join("、");
-                assert!(overlay::columns_in(lang, &keys) <= WHEN_AT - VALUE_AT, "{lang:?} {}: {keys}", m.key);
-                let text = fill(in_lang(lang, "effect.bind", ""), &[("default", &keys)]);
-                rows("effect.bind", &text);
-            }
-        }
-    }
-
-    /// The same of the controls page: its labels fit, and its Chinese
-    /// descriptions are shown whole.
-    #[test]
-    fn the_translated_controls_fit_the_panel() {
-        for m in mnk::CONTROLS {
-            for lang in [Lang::ZhCn, Lang::ZhTw] {
-                let label = in_lang(lang, &format!("keybind.{}.label", m.key), "");
-                assert!(!label.is_empty(), "{lang:?} {}", m.key);
-                assert!(overlay::columns_in(lang, label) < VALUE_AT - LABEL_AT, "{lang:?} {label}");
-                let about = in_lang(lang, &format!("keybind.{}.about", m.key), "");
-                assert!(!about.is_empty(), "{lang:?} {}", m.key);
-                let lines = overlay::wrap_in(lang, about, TEXT_WIDTH);
-                assert!(lines.len() <= ABOUT_ROWS, "{lang:?} {label}: {lines:?}");
-            }
+            assert!(def.label.chars().count() < usize::from(VALUE_AT - LABEL_AT), "{key}");
         }
     }
 }

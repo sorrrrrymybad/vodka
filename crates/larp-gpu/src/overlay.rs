@@ -332,6 +332,53 @@ pub fn wrap_in(lang: i18n::Lang, text: &str, width: u16) -> Vec<String> {
     lines
 }
 
+/// `panel` in the language the panels are drawn in: each span's English
+/// text translated where it fits ([`i18n::fit`]). Bars and meters draw no
+/// text.
+fn localized(panel: &Panel) -> std::borrow::Cow<'_, Panel> {
+    let lang = i18n::Lang::current();
+    if lang == i18n::Lang::En {
+        return std::borrow::Cow::Borrowed(panel);
+    }
+    let mut out = panel.clone();
+    for row in &mut out.rows {
+        if matches!(row.band, Band::Bars(_) | Band::Meter { .. }) {
+            continue;
+        }
+        let head = matches!(row.band, Band::Head);
+        let spans: Vec<(u16, &str, u16)> = row
+            .spans
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.column, s.text.as_str(), if head && i == 0 { 2 } else { 1 }))
+            .collect();
+        let fitted = i18n::fit(lang, &spans, panel.columns, |text| columns_in(lang, text));
+        for (span, fitted) in row.spans.iter_mut().zip(fitted) {
+            match fitted {
+                Some((column, text)) => (span.column, span.text) = (column, text),
+                None => note_untranslated(lang, &span.text),
+            }
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// Logs, once each, a text drawn in English in a Chinese panel: one the
+/// table lacks (new upstream text), or one whose translation is too wide.
+fn note_untranslated(lang: i18n::Lang, text: &str) {
+    static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    if !text.chars().any(|c| c.is_ascii_alphabetic()) || text.chars().any(|c| font::cells(c, lang) == 2) {
+        return;
+    }
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if seen.len() >= 512 || seen.iter().any(|s| s == text) {
+        return;
+    }
+    seen.push(text.to_owned());
+    let missing = matches!(i18n::tr_in(lang, text), std::borrow::Cow::Borrowed(_));
+    tracing::info!(?lang, text, missing, "overlay i18n: drawn in English");
+}
+
 /// A cell of the grid before scaling: the smoothed glyph (10 x 18) and a
 /// pixel of space on either side and below it.
 const CELL_W: u32 = 12;
@@ -685,6 +732,7 @@ pub(crate) struct Picture {
 /// text keeps its shape at a scale that is not whole; at a whole scale
 /// every pixel is covered wholly or not at all.
 fn raster(panel: &Panel, look: Look) -> Picture {
+    let panel = &*localized(panel);
     let p = palette();
     let (w, h) = size(panel, &look);
     let px = |v: u32| look.px(v);

@@ -492,11 +492,7 @@ pub fn texture_drop_status() -> String {
     if TEXTURE_DROP_PLACED.load(Relaxed) {
         String::new()
     } else {
-        crate::overlay::i18n::t(
-            "status.texture.notPlaced",
-            "not in effect: the title's band choice is not the layer's on this build",
-        )
-        .to_owned()
+        "not in effect: the title's band choice is not the layer's on this build".to_owned()
     }
 }
 

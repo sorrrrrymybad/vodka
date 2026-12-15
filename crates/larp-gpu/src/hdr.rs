@@ -52,13 +52,10 @@ pub fn hdr_active() -> bool {
 
 /// Status string for the in-game F10 settings menu.
 pub fn status() -> String {
-    use crate::overlay::i18n::{fill, t};
-
     if hdr_active() {
-        let nits = format!("{:.0}", paper_white());
-        fill(t("status.hdr.active", "Active: HDR10 (paper white {nits} nits)."), &[("nits", &nits)])
+        format!("Active: HDR10 (paper white {:.0} nits).", paper_white())
     } else if hdr_enabled() {
-        t("status.hdr.windowsOff", "Requested, but Windows HDR is off on this display (running SDR).").into()
+        "Requested, but Windows HDR is off on this display (running SDR).".into()
     } else {
         String::new()
     }
