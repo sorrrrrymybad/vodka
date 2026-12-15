@@ -33,6 +33,3 @@ node_modules/
 /logs/
 /saves/
 /storage/
-
-# macOS Finder metadata
-.DS_Store

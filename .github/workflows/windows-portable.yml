@@ -31,7 +31,7 @@ jobs:
           workspaces: . -> target/cargo
           cache-bin: false
       - name: Build runtime and shaders
-        run: .\scripts\build-release.ps1 -TargetDir target/cargo -BuildOnly Runtime -RunId $env:GITHUB_RUN_ID
+        run: .\scripts\build-custom.ps1 -Part Runtime -TargetDir target/cargo -RunId $env:GITHUB_RUN_ID
       - uses: actions/upload-artifact@v7
         with:
           name: runtime-inputs
@@ -58,7 +58,7 @@ jobs:
           workspaces: launcher/src-tauri -> ../../target/cargo/launcher
           cache-bin: false
       - name: Build launcher
-        run: .\scripts\build-release.ps1 -TargetDir target/cargo -BuildOnly Launcher -RunId $env:GITHUB_RUN_ID
+        run: .\scripts\build-custom.ps1 -Part Launcher -TargetDir target/cargo -RunId $env:GITHUB_RUN_ID
       - uses: actions/upload-artifact@v7
         with:
           name: launcher-inputs
@@ -83,7 +83,7 @@ jobs:
           name: launcher-inputs
           path: target/cargo/launcher/release
       - name: Verify and package this run's binaries
-        run: .\scripts\build-release.ps1 -TargetDir target/cargo -SkipBuild -SkipInstaller -RunId $env:GITHUB_RUN_ID
+        run: .\scripts\build-custom.ps1 -Part Package -TargetDir target/cargo
       - name: Upload Windows x64 ZIP
         uses: actions/upload-artifact@v7
         with:
