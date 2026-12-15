@@ -92,10 +92,15 @@ function Invoke-Step([string]$Dir, [hashtable]$Env, [scriptblock]$Command) {
             $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
             Set-ProcessVariable $name $Env[$name]
         }
-        # Cargo and pnpm write progress to stderr: judge them by the exit code.
+        # Cargo and pnpm write progress to stderr: judge them by the exit code. Clear the
+        # previous one, so that a program that could not start fails the step.
         $ErrorActionPreference = 'Continue'
-        & $Command
-        if ($LASTEXITCODE -ne 0) { throw "Build step in '$Dir' failed with exit code $LASTEXITCODE." }
+        $global:LASTEXITCODE = $null
+        # A program that is not there ends only this statement in Windows PowerShell, which
+        # would skip the checks below and go on with the next step: make it fail the step.
+        try { & $Command } catch { throw "Build step in '$Dir' could not run: $_" }
+        if ($null -eq $global:LASTEXITCODE) { throw "Build step in '$Dir' could not run." }
+        if ($global:LASTEXITCODE -ne 0) { throw "Build step in '$Dir' failed with exit code $global:LASTEXITCODE." }
     } finally {
         Pop-Location
         foreach ($name in $previous.Keys) {
@@ -139,8 +144,12 @@ switch ($Part) {
         Write-Host "vodka.exe built with build ID $buildId"
     }
     'Launcher' {
-        $pnpm = if (Get-Command pnpm -ErrorAction SilentlyContinue) { @('pnpm') } else { @('corepack', 'pnpm') }
+        # @(...) keeps a one-item answer an array: $pnpm[0] must be 'pnpm', not 'p'.
+        $pnpm = @(if (Get-Command pnpm -ErrorAction SilentlyContinue) { 'pnpm' } else { 'corepack'; 'pnpm' })
         $pnpmArgs = @($pnpm | Select-Object -Skip 1)
+        if (-not (Get-Command $pnpm[0] -ErrorAction SilentlyContinue)) {
+            throw 'The launcher build requires pnpm or Corepack on PATH.'
+        }
         Invoke-Step $launcherDir @{ COREPACK_ENABLE_AUTO_PIN = '0' } { & $pnpm[0] @pnpmArgs install --frozen-lockfile }
         Invoke-Step $launcherDir @{ COREPACK_ENABLE_AUTO_PIN = '0' } { & $pnpm[0] @pnpmArgs run build }
         Invoke-Step (Join-Path $launcherDir 'src-tauri') @{
