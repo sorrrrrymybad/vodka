@@ -1,7 +1,7 @@
 //! The languages the panels' text is drawn in: English, Simplified Chinese
 //! and Traditional Chinese, in the language the layer runs in
-//! ([`Lang::current`]: `LARP_OVERLAY_LANG`, which the launcher sets from its
-//! own language, else the system's). The Chinese glyphs the text is drawn
+//! ([`Lang::current`]: `VODKA_OVERLAY_LANG`, which the launcher sets from its
+//! own language unless that is the system's, else the system's). The Chinese glyphs the text is drawn
 //! with are in [`super::font`].
 //!
 //! The panels are built in English, as upstream builds them, and translated
@@ -46,12 +46,14 @@ impl Lang {
         }
     }
 
-    /// The language the panels are drawn in: the one `LARP_OVERLAY_LANG`
-    /// names, else the one the system's own interface is in if it is
+    /// The language the panels are drawn in: the one `VODKA_OVERLAY_LANG`
+    /// (or the older `LARP_OVERLAY_LANG`; `LARP_` names are upstream's) names, else the one the system's own interface is in if it is
     /// Chinese, else English.
     pub fn current() -> Lang {
         *CURRENT.get_or_init(|| {
-            let name = std::env::var("LARP_OVERLAY_LANG").unwrap_or_default();
+            let name = std::env::var("VODKA_OVERLAY_LANG")
+                .or_else(|_| std::env::var("LARP_OVERLAY_LANG"))
+                .unwrap_or_default();
             if name.is_empty() || name.eq_ignore_ascii_case("auto") {
                 system().unwrap_or(Lang::En)
             } else {

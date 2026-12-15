@@ -28,7 +28,7 @@ For a portable installation, download `vodka-win64.zip` and `SHA256SUMS.txt` fro
 
 To keep launcher settings beside the executable, create an empty file named `vodka-portable.txt` next to `vodka-launcher.exe` before first launch. Existing saves and settings stay where they are.
 
-New installations follow the Windows display language. Choose **Settings → Game & Paths → Launcher Language** to switch languages or return to **System Default**. The F9 performance panel, F10 settings, and pipeline banner use Simplified or Traditional Chinese when the launcher does, otherwise English. Restart the game after changing languages. For command-line launches set `LARP_OVERLAY_LANG` to `zh-CN`, `zh-TW`, `en` or `auto`. The game's text and subtitles have their own language setting.
+New installations follow the Windows display language. Choose **Settings → Game & Paths → Launcher Language** to switch languages or return to **System Default**. The F9 performance panel, F10 settings, and pipeline banner use Simplified or Traditional Chinese when the launcher does, otherwise English. Restart the game after changing languages. For command-line launches set `VODKA_OVERLAY_LANG` to `zh-CN`, `zh-TW`, `en` or `auto`. The game's text and subtitles have their own language setting.
 
 With multiple controllers connected, Auto checks for duplicate input from remapping software. This can delay PlayStation buttons and triggers by about 16 ms. Two simultaneous button presses on different controllers can look like a duplicate.
 

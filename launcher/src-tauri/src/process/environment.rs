@@ -73,7 +73,6 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_STREAMLINE_DIR",
     "LARP_MNK_BINDINGS",
     "LARP_OVERLAY_THEME",
-    "LARP_OVERLAY_LANG",
     "LARP_XESS_FG",
     "LARP_MFG_UNLOCKER",
     "LARP_DLSS_PRESET",
@@ -263,9 +262,10 @@ pub(super) fn build(
             child.env("LARP_MNK_BINDINGS", bindings);
         }
         child.env("LARP_OVERLAY_THEME", overlay_theme_env(&config.theme));
-        // VODKA custom: the overlay follows the launcher's language; "auto" (the system's) is its default.
+        // VODKA custom: the overlay follows the launcher's language; "auto" (the system's) is its
+        // default. Not a LARP_ key: upstream's tests list every one of those it manages.
         if !config.language.is_empty() && config.language != "auto" {
-            child.env("LARP_OVERLAY_LANG", &config.language);
+            child.env("VODKA_OVERLAY_LANG", &config.language);
         }
     }
 
