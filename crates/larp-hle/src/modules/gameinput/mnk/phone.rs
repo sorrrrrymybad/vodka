@@ -157,6 +157,26 @@ mod tests {
         assert!(!b.buttons.contains(&(4, RIGHT_STICK)) && b.buttons.contains(&(b'C', RIGHT_STICK)));
     }
 
+    /// An untouched file from before middle click opened the phone still counts as the
+    /// stock keys, so upstream's automatic controller layout stays on for it.
+    #[test]
+    fn old_stock_bindings_keep_the_automatic_controller_layout() {
+        let old: String = DEFAULT_BINDINGS_INI
+            .lines()
+            .filter(|line| !line.starts_with("AutoPadLayout"))
+            .map(|line| match line {
+                "RS = C" => "RS = C, Mouse3",
+                "DpadUp = Up, Mouse3" => "DpadUp = Up",
+                line => line,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(old.contains("RS = C, Mouse3") && old.contains("DpadUp = Up\n"));
+        let b = parse(&old).unwrap();
+        assert!(b.auto_pad_layout);
+        assert!(b.buttons.contains(&(4, UP)) && !b.buttons.contains(&(4, RIGHT_STICK)));
+    }
+
     #[test]
     fn middle_click_matches_up_for_tap_hold_and_release() {
         for ini in [DEFAULT_BINDINGS_INI, "RS = C, MMB\nDpadUp = Up\n"] {

@@ -895,6 +895,8 @@ fn parse(file: &str) -> Result<Bindings, String> {
 
 fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
     let (mut b, has_actions, explicit_layout) = decode_bindings(file)?;
+    // VODKA custom: move an old stock middle click to the phone before comparing with stock.
+    b = phone::migrate_middle_click(b);
     if has_actions && !explicit_layout {
         // Old custom files may already encode the player's preset. Compare
         // effective keys after legacy defaults, independently of INI order,
@@ -907,7 +909,7 @@ fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
         return Err("disabling keyboard input requires a restart".to_owned());
     }
     if has_actions || !b.enabled {
-        return Ok(phone::migrate_middle_click(b));
+        return Ok(b);
     }
     if live {
         return Err("no action assignments yet".to_owned());
