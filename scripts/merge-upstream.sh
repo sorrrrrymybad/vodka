@@ -21,7 +21,10 @@
 #   - crates/larp-gpu/src/overlay.rs: `localized(panel)` at the top of `raster`.
 #   - launcher/src-tauri/src/process/environment.rs: VODKA_OVERLAY_LANG.
 #   - launcher/src-tauri/src/bindings.rs: the RS/DpadUp defaults and their migration.
-#   - .github/workflows/windows-portable.yml: the build-custom.ps1 calls.
+#   - .github/workflows/windows-portable.yml: the build-custom.ps1 calls and the LF checkout.
+#   - .github/workflows/check.yml: the LF checkout and the steps with upstream's shader pack.
+# Keep upstream's shader files and SHADER_PACK_SHA256 (launcher pcsetup.rs) as they are:
+# custom packages ship upstream's shader pack (build-custom.ps1 -Part Shaders).
 # After the merges, scripts/i18n-coverage.py lists translations whose English upstream
 # changed, and build-custom.ps1 -Part Check whether upstream's build steps changed.
 set -euo pipefail

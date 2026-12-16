@@ -23,6 +23,9 @@ jobs:
       run:
         shell: powershell
     steps:
+      # Upstream's line endings: the shader metadata must match the official pack byte for byte.
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -35,14 +38,23 @@ jobs:
         run: node --test scripts/tests/issue-logs.test.mjs
       - name: Install pnpm
         run: npm install --global pnpm@11.21.0
+      # Custom packages ship upstream's shader pack (scripts/build-custom.ps1 -Part Shaders), not
+      # the one this runner's DXC compiles: check that pack, kept apart from the build's output.
+      - name: Fetch upstream's shader pack
+        run: |
+          .\scripts\build-custom.ps1 -Part Shaders
+          Copy-Item -Recurse target\shader-replace target\official-shader-replace
       - name: Check runtime and launcher
         # Use the runner's full path. A short profile alias in the default
         # Windows temp path fails the NGX test's exact location check.
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
+          VODKA_SHADER_REPLACE_DIR: ${{ github.workspace }}\target\official-shader-replace
         run: .\scripts\check.ps1
-      - name: Verify the Custom pack fingerprint and legacy sidecar repair
-        working-directory: launcher/src-tauri
+      - name: Verify the shipped pack fingerprint and legacy sidecar repair
         run: |
+          .\scripts\build-custom.ps1 -Part Shaders
+          Set-Location launcher\src-tauri
           cargo test --locked -- --ignored bundled_shader_fingerprint legacy_updater_repairs_the_release_pack_but_cannot_mask_damaged_dxil
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

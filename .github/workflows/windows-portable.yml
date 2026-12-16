@@ -70,6 +70,10 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
+      # Upstream's line endings: build-release.ps1 compares the packed shader metadata
+      # (upstream's pack, scripts/build-custom.ps1 -Part Shaders) with the sources.
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
