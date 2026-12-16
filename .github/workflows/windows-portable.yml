@@ -1,9 +1,8 @@
 # Created by Sorrymybad
 name: Windows portable
 
+# Run by hand only (Actions -> Windows portable -> Run workflow); pushes to custom do not package.
 on:
-  push:
-    branches: [custom]
   workflow_dispatch:
 
 permissions:
