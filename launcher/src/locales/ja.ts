@@ -732,7 +732,7 @@ export default {
   "Long shadows.": "長い影。",
   "Longest blur, the limit of the motion blur's length (the title's default is 16).": "ブラーの最大長、モーションブラーの長さの上限です (タイトルのデフォルトは 16)。",
   "Look Behind": "後ろを見る",
-  "Look behind on foot and in vehicles (C or Middle Click).": "徒歩でも車両でも後ろを見ます (C または中クリック)。",
+  "Look behind on foot and in vehicles.": "徒歩でも車両でも後ろを見ます。",
   "Low": "低",
   "Lower this if you run out of video memory.": "ビデオメモリが不足する場合は下げてください。",
   "Lower this to show fewer distant objects and improve FPS.": "下げると遠くの物体の表示が減り、FPS が向上します。",

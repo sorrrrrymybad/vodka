@@ -19,12 +19,19 @@
 #     native_actions/wheel.rs.
 #   - crates/larp-hle/src/settings/menu.rs: the translation at the top of `fn wrap`.
 #   - crates/larp-gpu/src/overlay.rs: `localized(panel)` at the top of `raster`.
+#   - crates/larp-gpu/src/vendor.rs: the overlay's glyph tables (overlay/font/zh_*.rs) in the
+#     files the vendor policy test skips.
+#   - launcher/src-tauri/src/pcsetup.rs: SHADER_PACK_SHA256, while upstream's lags behind the
+#     shader pack it publishes (v0.7.7 still pins v0.7.6's).
 #   - launcher/src-tauri/src/process/environment.rs: VODKA_OVERLAY_LANG.
 #   - launcher/src-tauri/src/bindings.rs: the RS/DpadUp defaults and their migration.
+#   - launcher/src/controls.ts and launcher/src/locales/*.ts: Look Behind's description without
+#     "(C or Middle Click)" (middle click opens the phone); a locale upstream adds needs it too.
 #   - .github/workflows/windows-portable.yml: the build-custom.ps1 calls and the LF checkout.
 #   - .github/workflows/check.yml: the LF checkout and the steps with upstream's shader pack.
-# Keep upstream's shader files and SHADER_PACK_SHA256 (launcher pcsetup.rs) as they are:
-# custom packages ship upstream's shader pack (build-custom.ps1 -Part Shaders).
+# Keep upstream's shader files as they are, and SHADER_PACK_SHA256 (launcher pcsetup.rs) the
+# fingerprint of the pack upstream publishes: custom packages ship upstream's shader pack
+# (build-custom.ps1 -Part Shaders), which refuses a pack the pin does not match.
 # After the merges, scripts/i18n-coverage.py lists translations whose English upstream
 # changed, and build-custom.ps1 -Part Check whether upstream's build steps changed.
 set -euo pipefail

@@ -1397,9 +1397,15 @@ mod tests {
                         "{prefix}{}",
                         path.strip_prefix(&root).unwrap().to_str().unwrap().replace('\\', "/")
                     );
+                    // VODKA custom: the Chinese glyph tables are pixel rows, some of
+                    // which happen to read as a vendor ID (0x010de in zh_tw.rs).
                     if matches!(
                         file.as_str(),
-                        "vendor.rs" | "framewarp/field/tests.rs" | "host/wait_test_support.rs"
+                        "vendor.rs"
+                            | "framewarp/field/tests.rs"
+                            | "host/wait_test_support.rs"
+                            | "overlay/font/zh_cn.rs"
+                            | "overlay/font/zh_tw.rs"
                     ) {
                         continue;
                     }
