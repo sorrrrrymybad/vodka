@@ -44,7 +44,9 @@ use crate::vehicle::Seat;
 mod loadout;
 mod wheel;
 
-pub(crate) use wheel::{PhoneDirection, clear_wheel, driving_phone_active, note_wheel, phone_active, phone_wheel_direction};
+pub(crate) use wheel::{
+    PhoneDirection, clear_wheel, driving_phone_active, note_phone_buttons, note_wheel, phone_active, phone_wheel_direction,
+};
 use wheel::WheelScene;
 
 /// The build these RVAs belong to (preferred base `0x140000000`).

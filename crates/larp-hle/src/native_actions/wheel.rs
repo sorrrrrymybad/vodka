@@ -14,6 +14,11 @@ const CONTEXT_USER: usize = 0x0ab7_a315;
 
 static DRIVING_PHONE: AtomicBool = AtomicBool::new(false);
 static PHONE_OPEN: AtomicBool = AtomicBool::new(false);
+static PHONE_HOME: AtomicBool = AtomicBool::new(false);
+/// The home screen's to-do list has the focus. The game shows no sign of it in its
+/// input contexts (the list is part of `CellphoneHomeUI`), so it is followed from the
+/// pad: X on the home screen opens the list and B leaves it ([`note_phone_buttons`]).
+static PHONE_TODO: AtomicBool = AtomicBool::new(false);
 
 // ---------------------------------------------------------------------------
 // Scroll-wheel pulse timer (100 ms press + 60 ms release gap, 70 + 40 ms on the phone)
@@ -71,11 +76,68 @@ unsafe fn read_input_scene(base: usize) -> WheelScene {
     }
     let user = u32::from(unsafe { ((base + CONTEXT_USER) as *const u8).read() });
     let top: unsafe extern "win64" fn(*mut u32, u32, u32) = unsafe { std::mem::transmute(base + CONTEXT_TOP) };
-    wheel_scene((0..slots).map(|slot| {
-        let mut hash = 0;
-        unsafe { top(&mut hash, user, slot) };
-        hash
-    }))
+    let contexts: Vec<u32> = (0..slots)
+        .map(|slot| {
+            let mut hash = 0;
+            unsafe { top(&mut hash, user, slot) };
+            hash
+        })
+        .collect();
+    let scene = wheel_scene(contexts.iter().copied());
+    log_phone_contexts(&contexts, scene);
+    scene
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostics: the input contexts while the phone is up
+// ---------------------------------------------------------------------------
+
+/// Logs the context stack each time it changes while the phone is (or just was) up,
+/// so a screen inside the phone that pushes its own context (the home screen's to-do
+/// list, say) can be told apart. At most [`PHONE_LOG_MAX`] lines a session.
+fn log_phone_contexts(contexts: &[u32], scene: WheelScene) {
+    const PHONE_LOG_MAX: u32 = 400;
+    static LAST: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+    static LOGGED: AtomicU32 = AtomicU32::new(0);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.as_slice() == contexts {
+        return;
+    }
+    let involved = |stack: &[u32]| stack.iter().any(|&h| phone_context_name(h).is_some());
+    if (involved(contexts) || involved(&last)) && LOGGED.fetch_add(1, Ordering::Relaxed) < PHONE_LOG_MAX {
+        tracing::info!(?scene, contexts = %describe_contexts(contexts), "native actions: phone contexts");
+    }
+    last.clear();
+    last.extend_from_slice(contexts);
+}
+
+fn phone_context_name(hash: u32) -> Option<&'static str> {
+    match hash {
+        PHONE_UI => Some("CellphoneUI"),
+        PHONE_HOME_UI => Some("CellphoneHomeUI"),
+        PHONE_CAMERA => Some("CellphoneCamera"),
+        0x8887_6a14 => Some("phone:88876a14"),
+        0x7f93_b6f9 => Some("phone:7f93b6f9"),
+        _ => None,
+    }
+}
+
+/// The stack bottom first, known phone contexts by name, the rest in hex, empty slots left out.
+fn describe_contexts(contexts: &[u32]) -> String {
+    let names: Vec<String> = contexts
+        .iter()
+        .filter(|&&h| h != 0)
+        .map(|&h| match phone_context_name(h) {
+            Some(name) => name.to_owned(),
+            None => match h {
+                0x4ee8_38ec => "IncomingCall?:4ee838ec".to_owned(),
+                h if h == joaat("PhotoMode") => "PhotoMode".to_owned(),
+                h if h == joaat("DocumentMenus") => "DocumentMenus".to_owned(),
+                h => format!("{h:08x}"),
+            },
+        })
+        .collect();
+    format!("[{}]", names.join(", "))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,13 +269,17 @@ impl WheelPulse {
         self.active_slot
     }
 
-    fn phone_direction(&self, now: u64) -> Option<PhoneDirection> {
+    /// `todo`: the home screen's to-do list has the focus.
+    fn phone_direction(&self, now: u64, todo: bool) -> Option<PhoneDirection> {
         let (dir, until) = self.active?;
         if now >= until {
             return None;
         }
-        // The phone's own left/right navigation crosses row boundaries.
+        // The phone's own left/right navigation crosses row boundaries. The to-do
+        // list on the home screen moves up and down only.
         match (self.target?, dir) {
+            (WheelTarget::PhoneHome, WheelDir::Up) if todo => Some(PhoneDirection::Up),
+            (WheelTarget::PhoneHome, WheelDir::Down) if todo => Some(PhoneDirection::Down),
             (WheelTarget::PhoneHome, WheelDir::Up) => Some(PhoneDirection::Left),
             (WheelTarget::PhoneHome, WheelDir::Down) => Some(PhoneDirection::Right),
             (WheelTarget::Phone, WheelDir::Up) => Some(PhoneDirection::Up),
@@ -290,7 +356,25 @@ fn now_ms() -> u64 {
 
 /// The pad poll only samples the pulse. The game input tick owns its timing and destination.
 pub(crate) fn phone_wheel_direction() -> Option<PhoneDirection> {
-    wheel_pulse().phone_direction(now_ms())
+    wheel_pulse().phone_direction(now_ms(), PHONE_TODO.load(Ordering::Acquire))
+}
+
+/// New presses of the pad's X and B on the phone (from `mnk::sample`, keyboard and
+/// mouse included). On the home screen X opens the to-do list; there B leaves it.
+pub(crate) fn note_phone_buttons(x: bool, b: bool) {
+    if !PHONE_HOME.load(Ordering::Acquire) {
+        return;
+    }
+    let todo = PHONE_TODO.load(Ordering::Acquire);
+    let next = todo_after(todo, x, b);
+    if next != todo {
+        PHONE_TODO.store(next, Ordering::Release);
+        tracing::info!(todo = next, "native actions: phone to-do list focus");
+    }
+}
+
+fn todo_after(todo: bool, x: bool, b: bool) -> bool {
+    if todo { !b } else { x }
 }
 
 /// Phone confirmation must work even when the user hasn't scrolled.
@@ -344,6 +428,12 @@ pub(super) unsafe fn read_scene(base: usize, pending: bool, in_world: bool, enab
     };
     let phone = in_world && matches!(current, WheelScene::PhoneHome | WheelScene::Phone);
     PHONE_OPEN.store(phone, Ordering::Release);
+    PHONE_HOME.store(in_world && current == WheelScene::PhoneHome, Ordering::Release);
+    // An app over the home screen means the to-do list was left. Closing the phone
+    // keeps the focus: the home screen reopens on the list it was closed on.
+    if in_world && current == WheelScene::Phone && PHONE_TODO.swap(false, Ordering::AcqRel) {
+        tracing::info!(todo = false, "native actions: phone to-do list focus (app opened)");
+    }
     DRIVING_PHONE.store(driving && phone, Ordering::Release);
     pending.then_some(current)
 }
@@ -436,7 +526,7 @@ mod tests {
             let previous = p.active;
             assert_eq!(p.route(direct, time, |_| true), None);
             assert_eq!(p.loadout_step(previous), expected);
-            assert_eq!(p.phone_direction(time), None);
+            assert_eq!(p.phone_direction(time, false), None);
         }
         let previous = p.active;
         p.receive(120);
@@ -463,7 +553,7 @@ mod tests {
             assert_eq!(p.route(target, 100, |_| false), None);
             assert_eq!(p.route(target, 160, |_| false), Some(fallback));
             assert_eq!(p.route(target, 170, |_| true), Some(fallback));
-            assert_eq!(p.phone_direction(170), None);
+            assert_eq!(p.phone_direction(170, false), None);
         }
     }
 
@@ -546,22 +636,41 @@ mod tests {
     }
 
     #[test]
+    fn todo_list_scrolls_vertically_and_follows_x_and_b() {
+        assert!(todo_after(false, true, false));
+        assert!(!todo_after(false, false, true));
+        assert!(todo_after(true, true, false));
+        assert!(!todo_after(true, false, true));
+        assert!(!todo_after(true, true, true));
+        let mut p = WheelPulse::default();
+        p.receive(120);
+        assert_eq!(p.route(Some(WheelTarget::PhoneHome), 0, |_| false), None);
+        assert_eq!(p.phone_direction(0, false), Some(PhoneDirection::Left));
+        assert_eq!(p.phone_direction(0, true), Some(PhoneDirection::Up));
+        p.receive(-120);
+        // The next notch follows the first pulse's 70 ms hold and 40 ms gap.
+        assert_eq!(p.route(Some(WheelTarget::PhoneHome), 120, |_| false), None);
+        assert_eq!(p.phone_direction(120, true), Some(PhoneDirection::Down));
+        assert_eq!(p.phone_direction(120, false), Some(PhoneDirection::Right));
+    }
+
+    #[test]
     fn phone_home_scrolls_horizontally_and_drops_backlog_on_app_transitions() {
         let home = Some(WheelTarget::PhoneHome);
         let app = Some(WheelTarget::Phone);
         let mut p = WheelPulse::default();
         p.receive(-360);
         assert_eq!(p.route(home, 0, |_| false), None);
-        assert_eq!(p.phone_direction(0), Some(PhoneDirection::Right));
-        assert_eq!(p.phone_direction(100), None);
+        assert_eq!(p.phone_direction(0, false), Some(PhoneDirection::Right));
+        assert_eq!(p.phone_direction(100, false), None);
         assert_eq!(p.route(app, 110, |_| false), None);
         assert!(!p.pending());
         p.receive(240);
         assert_eq!(p.route(app, 160, |_| false), None);
-        assert_eq!(p.phone_direction(160), Some(PhoneDirection::Up));
+        assert_eq!(p.phone_direction(160, false), Some(PhoneDirection::Up));
         p.receive(120);
         assert_eq!(p.route(home, 170, |_| false), None);
-        assert_eq!(p.phone_direction(170), Some(PhoneDirection::Left));
+        assert_eq!(p.phone_direction(170, false), Some(PhoneDirection::Left));
         assert_eq!(p.route(home, 330, |_| false), None);
         assert!(!p.pending());
     }
@@ -572,16 +681,16 @@ mod tests {
         let phone = Some(WheelTarget::Phone);
         p.receive(60);
         assert_eq!(p.route(phone, 0, |_| false), None);
-        assert_eq!(p.phone_direction(0), None);
+        assert_eq!(p.phone_direction(0, false), None);
         p.receive(60);
         assert_eq!(p.route(phone, 5, |_| false), None);
-        assert_eq!(p.phone_direction(74), Some(PhoneDirection::Up));
-        assert_eq!(p.phone_direction(75), None);
+        assert_eq!(p.phone_direction(74, false), Some(PhoneDirection::Up));
+        assert_eq!(p.phone_direction(75, false), None);
         p.receive(-240);
         assert_eq!(p.route(phone, 165, |_| false), None);
-        assert_eq!(p.phone_direction(165), Some(PhoneDirection::Down));
+        assert_eq!(p.phone_direction(165, false), Some(PhoneDirection::Down));
         assert_eq!(p.route(Some(WheelTarget::Cycle), 166, |_| false), None);
-        assert_eq!(p.phone_direction(166), None);
+        assert_eq!(p.phone_direction(166, false), None);
         assert!(!p.pending());
     }
 
@@ -595,7 +704,7 @@ mod tests {
             let mut p = WheelPulse::default();
             p.receive(delta * 3);
             assert_eq!(p.route(Some(WheelTarget::Zoom), 0, |_| false), Some(slot));
-            assert_eq!(p.phone_direction(0), None);
+            assert_eq!(p.phone_direction(0, false), None);
             assert_eq!(p.route(Some(WheelTarget::Cycle), 120, |_| false), None);
             assert!(!p.pending());
             p.receive(120);
@@ -619,7 +728,7 @@ mod tests {
         assert_eq!(p.route(Some(WheelTarget::Zoom), 600, |_| false), Some(SLOT_ZOOM_IN));
         p.receive(-120);
         assert_eq!(p.route(Some(WheelTarget::Phone), 610, |_| false), None);
-        assert_eq!(p.phone_direction(610), Some(PhoneDirection::Down));
+        assert_eq!(p.phone_direction(610, false), Some(PhoneDirection::Down));
     }
 
     #[test]
@@ -628,15 +737,15 @@ mod tests {
             let mut p = WheelPulse::default();
             p.receive(-240);
             assert_eq!(p.route(Some(target), 1000, |_| false), None);
-            assert!(p.phone_direction(1069).is_some());
+            assert!(p.phone_direction(1069, false).is_some());
             assert_eq!(p.route(Some(target), 1070, |_| false), None);
-            assert_eq!(p.phone_direction(1070), None);
+            assert_eq!(p.phone_direction(1070, false), None);
             assert_eq!(p.route(Some(target), 1109, |_| false), None);
-            assert_eq!(p.phone_direction(1109), None);
+            assert_eq!(p.phone_direction(1109, false), None);
             // The second notch starts after the 40 ms gap, 110 ms after the first.
             assert_eq!(p.route(Some(target), 1110, |_| false), None);
-            assert!(p.phone_direction(1179).is_some());
-            assert_eq!(p.phone_direction(1180), None);
+            assert!(p.phone_direction(1179, false).is_some());
+            assert_eq!(p.phone_direction(1180, false), None);
         }
     }
 

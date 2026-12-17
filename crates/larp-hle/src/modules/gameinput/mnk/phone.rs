@@ -5,7 +5,8 @@
 //! - Middle click opens the phone (D-pad Up), held as Up is so the game tells a tap
 //!   from a hold. Old stock bindings (`RS = C, Mouse3`, `DpadUp = Up`) move it over.
 //! - On the phone, left click confirms (A) and right click goes back (B).
-//! - The mouse wheel moves through the phone (`native_actions/wheel.rs` decides where).
+//! - The mouse wheel moves through the phone (`native_actions/wheel.rs` decides where),
+//!   up and down the home screen's to-do list once X has opened it ([`track_todo`]).
 //! - Driving, Shift is the player's A binding on the phone instead of a forward lean.
 
 use super::*;
@@ -140,6 +141,22 @@ pub(super) fn pad(b: &Bindings, ui: UiMode, mut ui_pad: PadState, clicks: u32) -
         };
     }
     ui_pad
+}
+
+// ---------------------------------------------------------------------------
+// The to-do list on the home screen
+// ---------------------------------------------------------------------------
+
+/// The pad buttons at the previous poll, to see which press is new.
+static PAD_SEEN: AtomicU32 = AtomicU32::new(0);
+
+/// Hands new X and B presses (Space and Backspace or right click by default) to the
+/// wheel, which follows the to-do list's focus from them.
+pub(super) fn track_todo(buttons: u32) {
+    let pressed = buttons & !PAD_SEEN.swap(buttons, Relaxed);
+    if pressed & (X | B) != 0 {
+        crate::native_actions::note_phone_buttons(pressed & X != 0, pressed & B != 0);
+    }
 }
 
 #[cfg(test)]

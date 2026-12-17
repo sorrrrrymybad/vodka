@@ -136,7 +136,7 @@ VODKA ships with native 1:1 raw mouse aiming, context-aware per-seat driving/boa
 
 Middle-click or press ↑ to open the phone. Holding either sends the same D-pad Up hold to the game. Press C to look behind. On the map, middle-click and drag keep their original functions.
 
-On game build 1.0.2.1 with `NativeActions = 1`, scroll down on the phone home screen to move right to the next app, or up to move left. The game handles row changes and stops at the last app. Inside apps, the wheel scrolls up and down. Left-click confirms and right-click goes back, as Enter and Backspace do. A click already held when the phone opens keeps its normal function. A click that closes the phone does nothing else until you let go. Leave `WheelUp` and `WheelDown` unbound from global D-pad buttons.
+On game build 1.0.2.1 with `NativeActions = 1`, scroll down on the phone home screen to move right to the next app, or up to move left. The game handles row changes and stops at the last app. After Space opens the to-do list on the home screen, the wheel moves up and down its entries until Backspace or right-click leaves it. Inside apps, the wheel scrolls up and down. Left-click confirms and right-click goes back, as Enter and Backspace do. A click already held when the phone opens keeps its normal function. A click that closes the phone does nothing else until you let go. Leave `WheelUp` and `WheelDown` unbound from global D-pad buttons.
 
 On foot, scroll down for the next carried weapon or up for the previous one. The cycle includes unarmed and skips tools and stored items. Hold Tab to use the existing weapon wheel controls.
 

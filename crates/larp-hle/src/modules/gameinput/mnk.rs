@@ -2637,6 +2637,8 @@ pub(super) fn sample(keys: &[KeyState], taps: &mut Taps) -> Option<Sample> {
         m.stick,
         gameplay_controls,
     );
+    // VODKA custom: the to-do list on the phone's home screen (mnk/phone.rs).
+    phone::track_todo(pad.buttons);
     Some(m.triggers.finish(pad, on_foot && !unlocked))
 }
 
