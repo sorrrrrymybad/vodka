@@ -45,7 +45,7 @@ mod loadout;
 mod wheel;
 
 pub(crate) use wheel::{
-    PhoneDirection, clear_wheel, driving_phone_active, note_phone_buttons, note_wheel, phone_active, phone_wheel_direction,
+    PhoneDirection, PhoneMode, clear_wheel, driving_phone_active, note_phone_buttons, note_wheel, phone_mode, phone_wheel_direction,
 };
 use wheel::WheelScene;
 

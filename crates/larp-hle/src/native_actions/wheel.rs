@@ -13,7 +13,7 @@ const CONTEXT_SLOTS: usize = 0x0ab7_8814;
 const CONTEXT_USER: usize = 0x0ab7_a315;
 
 static DRIVING_PHONE: AtomicBool = AtomicBool::new(false);
-static PHONE_OPEN: AtomicBool = AtomicBool::new(false);
+static PHONE_MODE: AtomicU32 = AtomicU32::new(PhoneMode::Off as u32);
 static PHONE_HOME: AtomicBool = AtomicBool::new(false);
 /// The home screen's to-do list has the focus. The game shows no sign of it in its
 /// input contexts (the list is part of `CellphoneHomeUI`), so it is followed from the
@@ -43,6 +43,7 @@ pub(super) enum WheelScene {
     World,
     PhoneHome,
     Phone,
+    PhoneCamera,
     Blocked,
 }
 
@@ -60,7 +61,8 @@ fn wheel_scene(contexts: impl Iterator<Item = u32>) -> WheelScene {
             // The generic phone layer can coexist with the home grid. More specific screens win.
             PHONE_HOME_UI if scene == WheelScene::World => scene = WheelScene::PhoneHome,
             PHONE_UI => phone_layer = true,
-            PHONE_CAMERA | 0x8887_6a14 | 0x7f93_b6f9 => scene = WheelScene::Phone,
+            PHONE_CAMERA => scene = WheelScene::PhoneCamera,
+            0x8887_6a14 | 0x7f93_b6f9 if scene != WheelScene::PhoneCamera => scene = WheelScene::Phone,
             h if h == joaat("PhotoMode") || h == joaat("DocumentMenus") => return WheelScene::Blocked,
             _ => {}
         }
@@ -157,7 +159,7 @@ fn wheel_target(cfg: mnk::NativeActionSettings, scene: WheelScene, radial: bool,
         cfg.wheel_weapon_switch.then_some(WheelTarget::Radial)
     } else if scene == WheelScene::PhoneHome {
         Some(WheelTarget::PhoneHome)
-    } else if scene == WheelScene::Phone {
+    } else if matches!(scene, WheelScene::Phone | WheelScene::PhoneCamera) {
         Some(WheelTarget::Phone)
     } else if zoomed {
         Some(WheelTarget::Zoom)
@@ -383,8 +385,19 @@ pub(crate) fn driving_phone_active() -> bool {
 }
 
 /// The phone has the input on foot or in a vehicle, with no call, pause or dialog above it.
-pub(crate) fn phone_active() -> bool {
-    PHONE_OPEN.load(Ordering::Acquire)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PhoneMode {
+    Off,
+    Menu,
+    Camera,
+}
+
+pub(crate) fn phone_mode() -> PhoneMode {
+    match PHONE_MODE.load(Ordering::Acquire) {
+        v if v == PhoneMode::Camera as u32 => PhoneMode::Camera,
+        v if v == PhoneMode::Menu as u32 => PhoneMode::Menu,
+        _ => PhoneMode::Off,
+    }
 }
 
 /// Records an in-world `WM_MOUSEWHEEL` delta.
@@ -426,15 +439,21 @@ pub(super) unsafe fn read_scene(base: usize, pending: bool, in_world: bool, enab
     } else {
         WheelScene::Blocked
     };
-    let phone = in_world && matches!(current, WheelScene::PhoneHome | WheelScene::Phone);
-    PHONE_OPEN.store(phone, Ordering::Release);
+    let mode = match current {
+        WheelScene::PhoneCamera if in_world => PhoneMode::Camera,
+        WheelScene::PhoneHome | WheelScene::Phone if in_world => PhoneMode::Menu,
+        _ => PhoneMode::Off,
+    };
+    PHONE_MODE.store(mode as u32, Ordering::Release);
     PHONE_HOME.store(in_world && current == WheelScene::PhoneHome, Ordering::Release);
     // An app over the home screen means the to-do list was left. Closing the phone
     // keeps the focus: the home screen reopens on the list it was closed on.
-    if in_world && current == WheelScene::Phone && PHONE_TODO.swap(false, Ordering::AcqRel) {
+    if in_world && matches!(current, WheelScene::Phone | WheelScene::PhoneCamera)
+        && PHONE_TODO.swap(false, Ordering::AcqRel)
+    {
         tracing::info!(todo = false, "native actions: phone to-do list focus (app opened)");
     }
-    DRIVING_PHONE.store(driving && phone, Ordering::Release);
+    DRIVING_PHONE.store(driving && mode != PhoneMode::Off, Ordering::Release);
     pending.then_some(current)
 }
 
@@ -620,15 +639,23 @@ mod tests {
 
     #[test]
     fn phone_home_is_distinct_from_apps_and_respects_overlays() {
-        use WheelScene::{Phone, PhoneHome};
+        use WheelScene::{Phone, PhoneCamera, PhoneHome};
         let home = 0xeac5_f72d;
         let generic = 0x908c_e3b8;
         assert_eq!(wheel_scene([home, generic].into_iter()), PhoneHome);
         assert_eq!(wheel_scene([generic, home].into_iter()), PhoneHome);
-        assert_eq!(wheel_scene([home, 0x3086_6295].into_iter()), Phone);
-        assert_eq!(wheel_scene([0x3086_6295, home].into_iter()), Phone);
+        assert_eq!(PHONE_CAMERA, 0x3086_6295);
+        for layer in [home, generic, 0x8887_6a14, 0x7f93_b6f9] {
+            assert_eq!(wheel_scene([layer, PHONE_CAMERA].into_iter()), PhoneCamera);
+            assert_eq!(wheel_scene([PHONE_CAMERA, layer].into_iter()), PhoneCamera);
+        }
         for phone in [generic, home, 0x8887_6a14, 0x3086_6295, 0x7f93_b6f9] {
-            assert_eq!(wheel_scene([0, phone].into_iter()), if phone == home { PhoneHome } else { Phone });
+            let expected = match phone {
+                PHONE_HOME_UI => PhoneHome,
+                PHONE_CAMERA => PhoneCamera,
+                _ => Phone,
+            };
+            assert_eq!(wheel_scene([0, phone].into_iter()), expected);
             assert_eq!(wheel_scene([phone, 0x4ee8_38ec].into_iter()), WheelScene::Blocked);
             assert_eq!(wheel_scene([joaat("PhotoMode"), phone].into_iter()), WheelScene::Blocked);
         }

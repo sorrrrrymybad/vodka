@@ -4,13 +4,13 @@
 //!
 //! - Middle click opens the phone (D-pad Up), held as Up is so the game tells a tap
 //!   from a hold. Old stock bindings (`RS = C, Mouse3`, `DpadUp = Up`) move it over.
-//! - On the phone, left click confirms (A) and right click goes back (B).
+//! - On the phone, left click confirms (A) outside the camera and right click goes back (B).
 //! - The mouse wheel moves through the phone (`native_actions/wheel.rs` decides where),
 //!   up and down the home screen's to-do list once X has opened it ([`track_todo`]).
 //! - Driving, Shift is the player's A binding on the phone instead of a forward lean.
 
 use super::*;
-use crate::native_actions::PhoneDirection;
+use crate::native_actions::{PhoneDirection, PhoneMode};
 
 // ---------------------------------------------------------------------------
 // Middle click opens the phone
@@ -86,13 +86,16 @@ const BUTTONS: u32 = (1 << 1) | (1 << 2);
 
 /// The clicks the phone keeps and the pad buttons they press now. Only a press that
 /// starts on the phone counts. `ignored` excludes the phone's own clicks.
-fn take_clicks(claimed: u32, pressed: u32, previous: u32, ignored: u32, phone: bool) -> (u32, u32) {
-    let mut claimed = claimed & pressed;
-    if !phone {
-        return (claimed, 0);
-    }
-    claimed |= pressed & !previous & BUTTONS & !ignored;
-    let pad = (if claimed & (1 << 1) != 0 { A } else { 0 }) | (if claimed & (1 << 2) != 0 { B } else { 0 });
+fn take_clicks(claimed: u32, pressed: u32, previous: u32, ignored: u32, mode: PhoneMode) -> (u32, u32) {
+    let mask = match mode {
+        PhoneMode::Off => 0,
+        PhoneMode::Menu => BUTTONS,
+        PhoneMode::Camera => 1 << 2,
+    };
+    // Keep the opening click swallowed until release. New left clicks reach the shutter.
+    let claimed = pressed & (claimed | (mask & !previous & !ignored));
+    let active = claimed & mask;
+    let pad = (if active & (1 << 1) != 0 { A } else { 0 }) | (if active & (1 << 2) != 0 { B } else { 0 });
     (claimed, pad)
 }
 
@@ -111,15 +114,19 @@ pub(super) fn forget() {
 /// This poll's phone clicks from the held and latched mouse buttons: the buttons the
 /// phone takes from the bindings, and the pad buttons they press.
 pub(super) fn clicks(b: &Bindings, ui: UiMode, pressed: u32) -> (u32, u32) {
-    let phone = ui == UiMode::None
+    let mode = if ui == UiMode::None
         && !USER_UNLOCKED.load(Relaxed)
         && b.native_actions.enabled
         && !larp_gpu::pipeline::holding_input()
         && !crate::mouselook::radial_wheel_active()
-        && crate::native_actions::phone_active();
+    {
+        crate::native_actions::phone_mode()
+    } else {
+        PhoneMode::Off
+    };
     let others = SWALLOWED.load(Relaxed) | ACTIVATING.load(Acquire) | FOCUS_CLICK.load(Relaxed);
     let previous = SEEN.swap(pressed, Relaxed);
-    let (claimed, pad) = take_clicks(CLICK.load(Relaxed), pressed, previous, others, phone);
+    let (claimed, pad) = take_clicks(CLICK.load(Relaxed), pressed, previous, others, mode);
     CLICK.store(claimed, Relaxed);
     (claimed, pad)
 }
@@ -249,21 +256,36 @@ mod tests {
     }
 
     #[test]
+    fn camera_preserves_shutter_and_back_without_replaying_the_opening_click() {
+        use PhoneMode::{Camera, Menu};
+        const L: u32 = 1 << 1;
+        const R: u32 = 1 << 2;
+        assert_eq!(take_clicks(0, L, 0, 0, Menu), (L, A));
+        assert_eq!(take_clicks(L, L, L, 0, Camera), (L, 0));
+        assert_eq!(take_clicks(L, 0, L, 0, Camera), (0, 0));
+        assert_eq!(take_clicks(0, L, 0, 0, Camera), (0, 0));
+        assert_eq!(take_clicks(0, L | R, L, 0, Camera), (R, B));
+        assert_eq!(take_clicks(R, L, L | R, 0, Menu), (0, 0));
+        assert_eq!(take_clicks(0, L, 0, 0, Menu), (L, A));
+    }
+
+    #[test]
     fn phone_takes_left_and_right_clicks_until_released() {
+        use PhoneMode::{Menu, Off};
         const L: u32 = 1 << 1;
         const R: u32 = 1 << 2;
         const M: u32 = 1 << 4;
         // Left confirms, right goes back, other buttons stay with the bindings.
-        assert_eq!(take_clicks(0, L, 0, 0, true), (L, A));
-        assert_eq!(take_clicks(L, L, L, 0, true), (L, A));
-        assert_eq!(take_clicks(0, R | M, 0, 0, true), (R, B));
-        assert_eq!(take_clicks(0, L | R, 0, 0, false), (0, 0));
+        assert_eq!(take_clicks(0, L, 0, 0, Menu), (L, A));
+        assert_eq!(take_clicks(L, L, L, 0, Menu), (L, A));
+        assert_eq!(take_clicks(0, R | M, 0, 0, Menu), (R, B));
+        assert_eq!(take_clicks(0, L | R, 0, 0, Off), (0, 0));
         // A click swallowed elsewhere (menu, focus) is not the phone's either.
-        assert_eq!(take_clicks(0, R, 0, R, true), (0, 0));
+        assert_eq!(take_clicks(0, R, 0, R, Menu), (0, 0));
         // Closing the phone keeps a held click away from aiming without pressing B again.
-        assert_eq!(take_clicks(R, R, R, 0, false), (R, 0));
-        assert_eq!(take_clicks(R, 0, R, 0, false), (0, 0));
+        assert_eq!(take_clicks(R, R, R, 0, Off), (R, 0));
+        assert_eq!(take_clicks(R, 0, R, 0, Off), (0, 0));
         // Fire or aim held while the phone opens stays with the bindings until let go.
-        assert_eq!(take_clicks(0, L | R, L | R, 0, true), (0, 0));
+        assert_eq!(take_clicks(0, L | R, L | R, 0, Menu), (0, 0));
     }
 }
