@@ -51,9 +51,14 @@ impl Lang {
     /// (or the older `LARP_OVERLAY_LANG`; `LARP_` names are upstream's) names, else the one the system's own interface is in if it is
     /// Chinese, else English.
     pub fn current() -> Lang {
+        // The crate's tests run in English, whatever the system's language,
+        // unless they ask for another.
         #[cfg(test)]
         if let Some(lang) = FORCED.get() {
             return lang;
+        }
+        if cfg!(test) {
+            return Lang::En;
         }
         *CURRENT.get_or_init(|| {
             let name = std::env::var("VODKA_OVERLAY_LANG")
