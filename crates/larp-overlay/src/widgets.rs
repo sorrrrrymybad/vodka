@@ -95,6 +95,11 @@ fn arrow(key: &str) -> Option<Point> {
 }
 
 fn cap_width(key: &str) -> f32 {
+    // VODKA custom: caps name the keys as the keyboard does, untranslated.
+    crate::i18n::verbatim(|| cap_width_as_is(key))
+}
+
+fn cap_width_as_is(key: &str) -> f32 {
     if let Some(d) = arrow(key) {
         if d.x == 0.0 { CAP_MIN } else { CAP_STYLE.size + CAP_PADDING * 2.0 }
     } else {
@@ -117,7 +122,7 @@ pub fn key_cap(canvas: &mut Canvas, theme: &Theme, at: Point, key: &str) -> f32 
         canvas.line(&[p(-half, 0.0), tip], ARROW_STROKE, theme.fg);
         canvas.line(&[wing(-ARROW_HEAD), tip, wing(ARROW_HEAD)], ARROW_STROKE, theme.fg);
     } else {
-        centered(canvas, rect.inset(CAP_PADDING), key, CAP_STYLE, theme.fg);
+        crate::i18n::verbatim(|| centered(canvas, rect.inset(CAP_PADDING), key, CAP_STYLE, theme.fg));
     }
     rect.width
 }

@@ -1,10 +1,10 @@
-Noto Sans CJK SC Medium and Noto Sans CJK TC Medium
+Noto Sans CJK SC and TC, Medium and Bold
 (c) 2014-2021 Adobe (http://www.adobe.com/).
 
-The Chinese glyph tables of the in-game overlays' font
-(crates/larp-gpu/src/overlay/font/zh_cn.rs and zh_tw.rs) are made from these
-fonts by scripts/gen-overlay-font.py. The fonts themselves are not part of
-this repository: take them from https://github.com/notofonts/noto-cjk.
+The in-game overlays draw Chinese text with subsets of these fonts
+(crates/larp-overlay/assets/cjk), made from the fonts at
+https://github.com/notofonts/noto-cjk by
+crates/larp-overlay/assets/make-cjk-fonts.py.
 
 This Font Software is licensed under the SIL Open Font License,
 Version 1.1.

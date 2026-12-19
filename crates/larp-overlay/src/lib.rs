@@ -12,6 +12,8 @@
 
 pub mod canvas;
 pub mod geometry;
+// VODKA custom: the panels' text in Chinese.
+pub mod i18n;
 pub mod notice;
 pub mod perf;
 pub mod settings;

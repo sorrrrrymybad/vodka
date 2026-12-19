@@ -17,12 +17,11 @@
 #     defaults (`RS = C`, `DpadUp = Up, Mouse3`); the code is in mnk/phone.rs.
 #   - crates/larp-hle/src/native_actions.rs: the `wheel::` hooks; the code is in
 #     native_actions/wheel.rs.
-#   - crates/larp-hle/src/settings/menu.rs: the translation at the top of `fn wrap`.
-#   - crates/larp-gpu/src/overlay.rs: `localized(panel)` at the top of `raster`.
-#   - crates/larp-gpu/src/vendor.rs: the overlay's glyph tables (overlay/font/zh_*.rs) in the
-#     files the vendor policy test skips.
-#   - launcher/src-tauri/src/pcsetup.rs: SHADER_PACK_SHA256, while upstream's lags behind the
-#     shader pack it publishes (v0.7.7 still pins v0.7.6's).
+#   - crates/larp-overlay/src/text.rs: the translation (`i18n::tr`) in `measure`, `wrap`, `fit`
+#     and `draw`, the Chinese fonts after Archivo in FONTS, and the line breaks next to Chinese
+#     characters; the tables are in src/i18n/, the fonts in assets/cjk (make-cjk-fonts.py).
+#   - crates/larp-overlay/src/widgets.rs: key caps drawn `i18n::verbatim`.
+#   - crates/larp-overlay/src/lib.rs: `pub mod i18n`.
 #   - launcher/src-tauri/src/process/environment.rs: VODKA_OVERLAY_LANG.
 #   - launcher/src-tauri/src/bindings.rs: the RS/DpadUp defaults and their migration.
 #   - launcher/src/controls.ts and launcher/src/locales/*.ts: Look Behind's description without

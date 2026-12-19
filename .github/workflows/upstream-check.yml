@@ -114,7 +114,7 @@ jobs:
             echo 'scripts/merge-upstream.sh   # stops on a conflict: resolve, git add, git commit --no-edit, run it again'
             echo '```'
             echo
-            echo "New overlay text that has no translation is drawn in English and logged once as \`overlay i18n: drawn in English\` in the game log."
+            echo "New overlay text that has no translation is drawn in English (tables in \`crates/larp-overlay/src/i18n/\`)."
             echo
             echo "_Checked by [Upstream check]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)._"
           } > body.md

@@ -1,25 +1,26 @@
-//! The languages the panels' text is drawn in: English, Simplified Chinese
-//! and Traditional Chinese, in the language the layer runs in
-//! ([`Lang::current`]: `VODKA_OVERLAY_LANG`, which the launcher sets from its
-//! own language unless that is the system's, else the system's). The Chinese glyphs the text is drawn
-//! with are in [`super::font`].
+//! VODKA custom: the languages the overlays' text is drawn in: English,
+//! Simplified Chinese and Traditional Chinese, in the language the layer runs
+//! in ([`Lang::current`]: `VODKA_OVERLAY_LANG`, which the launcher sets from
+//! its own language unless that is the system's, else the system's).
 //!
-//! The panels are built in English, as upstream builds them, and translated
-//! as they are drawn ([`super::raster`]): each span's text is looked up by
-//! its English text ([`tr_in`]). The code that builds a panel stays as it is
-//! upstream; a text with no translation, or whose translation does not fit
-//! the room the English had, is drawn in English ([`fit`]). Text that a
-//! panel breaks into lines is translated before it is broken (`wrap` in the
-//! settings menu), since its lines are no longer whole sentences.
+//! The owners build the panels in English, as upstream builds them, and
+//! [`crate::text`] translates every text as it measures, wraps, cuts or draws
+//! it ([`tr`]): each text is looked up by its English text, so the code that
+//! fills a view stays as it is upstream and what is measured is what is
+//! drawn. A text with no translation is drawn in English. The Chinese glyphs
+//! come from the Noto Sans CJK subsets beside Archivo in `assets/cjk`
+//! (`make-cjk-fonts.py` makes them from these tables).
 //!
 //! A table text may hold `{name}` placeholders for values the panel fills
 //! in; the values are translated on their own where the table has them.
-//! Several sentences in one span are translated one by one.
+//! Several sentences in one text are translated one by one.
 
 mod zh_cn;
 mod zh_tw;
 
 use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 /// A language the panels' text is drawn in.
@@ -50,6 +51,10 @@ impl Lang {
     /// (or the older `LARP_OVERLAY_LANG`; `LARP_` names are upstream's) names, else the one the system's own interface is in if it is
     /// Chinese, else English.
     pub fn current() -> Lang {
+        #[cfg(test)]
+        if let Some(lang) = FORCED.get() {
+            return lang;
+        }
         *CURRENT.get_or_init(|| {
             let name = std::env::var("VODKA_OVERLAY_LANG")
                 .or_else(|_| std::env::var("LARP_OVERLAY_LANG"))
@@ -66,11 +71,29 @@ impl Lang {
 
 static CURRENT: OnceLock<Lang> = OnceLock::new();
 
+#[cfg(test)]
+thread_local! {
+    static FORCED: Cell<Option<Lang>> = const { Cell::new(None) };
+}
+
+/// Runs `f` with the panels drawn in `lang` on this thread.
+#[cfg(test)]
+pub(crate) fn with_lang<T>(lang: Lang, f: impl FnOnce() -> T) -> T {
+    let before = FORCED.replace(Some(lang));
+    let out = f();
+    FORCED.set(before);
+    out
+}
+
 /// The language the system's own interface is in, if it is Chinese.
 #[cfg(windows)]
 fn system() -> Option<Lang> {
-    use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
-
+    // The one Windows call of the crate, declared here rather than taking
+    // windows-sys for it.
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+    }
     // SAFETY: it takes nothing and returns the user's interface language.
     let id = unsafe { GetUserDefaultUILanguage() };
     // A language identifier: the low ten bits are the language (0x04 is
@@ -178,6 +201,10 @@ fn translate(lang: Lang, text: &str, depth: u8) -> Option<String> {
     }
     for template in templates(lang) {
         if let Some(values) = capture(template, text) {
+            // A template of punctuation alone ("{label}: {value}") only
+            // joins texts the table has; it does not turn English Chinese.
+            let words = template.pieces.iter().any(|p| p.bytes().any(|b| b.is_ascii_alphabetic()));
+            let mut any = words;
             let mut out = String::with_capacity(template.to.len() + text.len());
             let mut rest = template.to;
             while let Some(open) = rest.find('{') {
@@ -185,14 +212,30 @@ fn translate(lang: Lang, text: &str, depth: u8) -> Option<String> {
                 out.push_str(&rest[..open]);
                 let name = &rest[open + 1..close];
                 match template.names.iter().position(|n| *n == name) {
-                    Some(i) => out.push_str(&tr_at(lang, values[i], depth + 1)),
+                    Some(i) => {
+                        let value = tr_at(lang, values[i], depth + 1);
+                        any |= matches!(value, Cow::Owned(_));
+                        out.push_str(&value);
+                    }
                     None => out.push_str(&rest[open..=close]),
                 }
                 rest = &rest[close + 1..];
             }
+            if !any {
+                continue;
+            }
             out.push_str(rest);
             return Some(out);
         }
+    }
+    // One sentence the table has without its full stop.
+    if let Some(stem) = text.strip_suffix('.').filter(|s| !s.is_empty() && !s.ends_with('.') && !s.contains(". "))
+        && let Some(mut done) = translate(lang, stem, depth + 1)
+    {
+        if !done.ends_with(['。', '！', '？', '.', '!', '?']) {
+            done.push('。');
+        }
+        return Some(done);
     }
     sentences(lang, text, depth)
 }
@@ -234,71 +277,61 @@ fn tr_at<'a>(lang: Lang, text: &'a str, depth: u8) -> Cow<'a, str> {
     }
 }
 
+/// A character that only a translation brings: CJK ideographs, kana and
+/// their punctuation, and the fullwidth forms.
+pub(crate) fn is_cjk(c: char) -> bool {
+    matches!(c, '\u{2E80}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{FE30}'..='\u{FE4F}' | '\u{FF00}'..='\u{FFEF}')
+}
+
 /// `text` (English, as a panel shows it) in `lang`; itself if the table
-/// has no translation of it.
+/// has no translation of it. Text without a Latin letter, or that is
+/// translated already, stays as it is.
 pub fn tr_in(lang: Lang, text: &str) -> Cow<'_, str> {
+    if lang == Lang::En || !text.bytes().any(|b| b.is_ascii_alphabetic()) || text.chars().any(is_cjk) {
+        return Cow::Borrowed(text);
+    }
     tr_at(lang, text, 0)
+}
+
+thread_local! {
+    /// Texts translated on this thread, by English text: a panel measures
+    /// and draws the same texts again and again.
+    static DONE: RefCell<HashMap<String, Option<String>>> = RefCell::default();
+    static VERBATIM: Cell<bool> = const { Cell::new(false) };
 }
 
 /// `text` in the language the panels are drawn in.
 pub fn tr(text: &str) -> Cow<'_, str> {
-    tr_in(Lang::current(), text)
-}
-
-/// The spans of a row, each its column, its English text and how many
-/// columns a character of it takes per column of its width (two for a
-/// head's large text), translated where the translation fits: up to the
-/// next span to its right, or the panel's edge. A span that ended exactly
-/// there keeps its end there. `None` keeps a span as it is.
-pub(crate) fn fit(
-    lang: Lang,
-    spans: &[(u16, &str, u16)],
-    columns: u16,
-    width: impl Fn(&str) -> u16,
-) -> Vec<Option<(u16, String)>> {
-    spans
-        .iter()
-        .map(|&(column, text, scale)| {
-            let done = match tr_in(lang, text) {
-                Cow::Owned(done) if done != text => done,
-                _ => return None,
-            };
-            let end = spans
-                .iter()
-                .map(|&(c, _, _)| c)
-                .filter(|&c| c > column)
-                .min()
-                .unwrap_or(columns)
-                .min(columns);
-            let need = width(&done).saturating_mul(scale);
-            if column.saturating_add(need) > end {
-                return None;
-            }
-            let flush = column.saturating_add(width(text).saturating_mul(scale)) == end;
-            Some((if flush { end - need } else { column }, done))
-        })
-        .collect()
-}
-
-/// `template` with each `{name}` in it replaced by the argument of that
-/// name; a `{name}` it has no argument for stays as it is.
-pub fn fill(template: &str, args: &[(&str, &dyn std::fmt::Display)]) -> String {
-    let mut out = String::with_capacity(template.len());
-    let mut rest = template;
-    while let Some(open) = rest.find('{') {
-        let Some(close) = rest[open..].find('}').map(|at| open + at) else {
-            break;
-        };
-        out.push_str(&rest[..open]);
-        match args.iter().find(|(name, _)| *name == &rest[open + 1..close]) {
-            Some((_, value)) => out.push_str(&value.to_string()),
-            None => out.push_str(&rest[open..=close]),
-        }
-        rest = &rest[close + 1..];
+    let lang = Lang::current();
+    if lang == Lang::En || VERBATIM.get() {
+        return Cow::Borrowed(text);
     }
-    out.push_str(rest);
+    let done = DONE.with_borrow_mut(|done| {
+        if let Some(hit) = done.get(text) {
+            return hit.clone();
+        }
+        if done.len() >= 4096 {
+            done.clear();
+        }
+        let made = match tr_in(lang, text) {
+            Cow::Owned(made) => Some(made),
+            Cow::Borrowed(_) => None,
+        };
+        done.insert(text.to_owned(), made.clone());
+        made
+    });
+    done.map_or(Cow::Borrowed(text), Cow::Owned)
+}
+
+/// Runs `f` with text drawn as it is, untranslated: key caps name the keys
+/// as the keyboard does.
+pub fn verbatim<T>(f: impl FnOnce() -> T) -> T {
+    let before = VERBATIM.replace(true);
+    let out = f();
+    VERBATIM.set(before);
     out
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -341,21 +374,6 @@ mod tests {
     }
 
     /// Every character of a translation is one the font draws.
-    #[test]
-    fn the_font_draws_every_character_of_the_translations() {
-        for (lang, strings) in [(Lang::ZhCn, zh_cn::STRINGS), (Lang::ZhTw, zh_tw::STRINGS)] {
-            for (en, text) in strings {
-                for c in text.chars() {
-                    assert!(
-                        c.is_ascii() || crate::overlay::font::has(c, lang),
-                        "{lang:?} {en}: no glyph for {c:?} (U+{:04X})",
-                        c as u32
-                    );
-                }
-            }
-        }
-    }
-
     #[test]
     fn a_language_is_named_as_the_launcher_names_it() {
         assert_eq!(Lang::parse("en"), Some(Lang::En));
@@ -409,28 +427,32 @@ mod tests {
     }
 
     #[test]
-    fn a_translation_takes_the_room_the_english_had() {
-        let width = |t: &str| crate::overlay::columns_in(Lang::ZhCn, t);
-        // "开启", "立即" and "关闭" take four columns each.
-        let fitted = fit(Lang::ZhCn, &[(0, "on", 1), (10, "No such text", 1), (30, "off", 1)], 40, width);
-        assert_eq!(fitted, [Some((0, "开启".to_owned())), None, Some((30, "关闭".to_owned()))]);
-        // Too wide for the room to the next span: English.
-        let fitted = fit(Lang::ZhCn, &[(0, "now", 1), (3, "x", 1)], 40, width);
-        assert_eq!(fitted, [None, None]);
-        // A text against the edge stays against it.
-        assert_eq!(fit(Lang::ZhCn, &[(37, "off", 1)], 40, width), [None]);
-        assert_eq!(fit(Lang::ZhCn, &[(34, "next start", 1)], 44, width), [Some((36, "下次启动".to_owned()))]);
-        // A head's large text takes twice the columns.
-        assert_eq!(fit(Lang::ZhCn, &[(0, "on", 2), (7, "x", 1)], 40, width), [None, None]);
-        assert_eq!(fit(Lang::ZhCn, &[(0, "on", 2), (8, "x", 1)], 40, width)[0], Some((0, "开启".to_owned())));
-        assert_eq!(fit(Lang::En, &[(0, "on", 1)], 40, width), [None]);
+    fn translated_text_and_text_without_words_stay_as_they_are() {
+        assert_eq!(tr_in(Lang::ZhCn, "开启"), "开启");
+        assert_eq!(tr_in(Lang::ZhCn, "61 / 12.5 ms"), "61 / 12.5 ms");
+        let done = with_lang(Lang::ZhCn, || tr("on").into_owned());
+        assert_eq!(done, "开启");
+        assert_eq!(with_lang(Lang::ZhCn, || verbatim(|| tr("on").into_owned())), "on");
+        assert_eq!(tr("on"), "on");
     }
 
     #[test]
-    fn fill_replaces_the_named_placeholders() {
-        assert_eq!(fill("a {one} b {two}", &[("one", &1), ("two", &"x")]), "a 1 b x");
-        assert_eq!(fill("{two}{one}", &[("one", &1), ("two", &2)]), "21");
-        assert_eq!(fill("no {name} here", &[]), "no {name} here");
-        assert_eq!(fill("an {unclosed", &[("unclosed", &1)]), "an {unclosed");
+    fn joining_templates_only_join_translated_texts() {
+        assert_eq!(tr_in(Lang::ZhCn, "Upscaling mode: Balanced"), "超分辨率模式：平衡");
+        assert_eq!(tr_in(Lang::ZhCn, "Upscaling mode: Balanced, from the next start"), "超分辨率模式：平衡，下次启动生效");
+        // English the table lacks stays English, without Chinese punctuation.
+        assert_eq!(tr_in(Lang::ZhCn, "No such text, nor this"), "No such text, nor this");
+        assert_eq!(tr_in(Lang::ZhCn, "No such: text"), "No such: text");
+    }
+
+    #[test]
+    fn a_sentence_is_found_without_its_full_stop() {
+        // The F10 header adds a full stop to the limiter's tip.
+        assert_eq!(tr_in(Lang::ZhCn, "Turn on upscaling."), "开启超分辨率。");
+        assert_eq!(
+            tr_in(Lang::ZhCn, "97% busy. Turn on frame generation or lower the upscaling mode."),
+            "占用 97%。开启帧生成或降低超分辨率模式。"
+        );
+        assert_eq!(tr_in(Lang::ZhTw, "Turn on upscaling."), "開啟超解析度。");
     }
 }
