@@ -64,10 +64,12 @@ if ($Part -eq 'All') {
 # The build steps below copy upstream's. Stop as soon as upstream's change, rather than
 # ship a custom build made differently from upstream's.
 $mirrored = @(
-    "RUSTFLAGS = '-C target-cpu=x86-64-v3'"
+    '$flags = @(''-C'', ''target-cpu=x86-64-v3'')'
+    'RUSTFLAGS = $flags -join '' '''
     "CARGO_PROFILE_RELEASE_LTO = 'fat'"
     "CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'"
-    'cargo build --release --locked -p larp --target $targetTriple'
+    'build --release --locked -p larp --target $targetTriple'
+    "`$uiEnv = @{ COREPACK_ENABLE_AUTO_PIN = '0'; COREPACK_ENABLE_DOWNLOAD_PROMPT = '0'; CI = 'true' }"
     'install --frozen-lockfile'
     'run build'
 )
@@ -248,6 +250,8 @@ switch ($Part) {
     }
     'Runtime' {
         $dxc = Find-Dxc
+        # Upstream's flags without its optional -Toolchain and -PgoProfdata: the default
+        # toolchain, no profile.
         Invoke-Step $repo @{
             DXC = $dxc
             RUSTFLAGS = '-C target-cpu=x86-64-v3'
@@ -266,8 +270,10 @@ switch ($Part) {
         if (-not (Get-Command $pnpm[0] -ErrorAction SilentlyContinue)) {
             throw 'The launcher build requires pnpm or Corepack on PATH.'
         }
-        Invoke-Step $launcherDir @{ COREPACK_ENABLE_AUTO_PIN = '0' } { & $pnpm[0] @pnpmArgs install --frozen-lockfile }
-        Invoke-Step $launcherDir @{ COREPACK_ENABLE_AUTO_PIN = '0' } { & $pnpm[0] @pnpmArgs run build }
+        # Non-interactive, as upstream's: no Corepack prompt or pin, pnpm in CI mode.
+        $uiEnv = @{ COREPACK_ENABLE_AUTO_PIN = '0'; COREPACK_ENABLE_DOWNLOAD_PROMPT = '0'; CI = 'true' }
+        Invoke-Step $launcherDir $uiEnv { & $pnpm[0] @pnpmArgs install --frozen-lockfile }
+        Invoke-Step $launcherDir $uiEnv { & $pnpm[0] @pnpmArgs run build }
         Invoke-Step (Join-Path $launcherDir 'src-tauri') @{
             RUSTFLAGS = $null
             CARGO_ENCODED_RUSTFLAGS = $null
